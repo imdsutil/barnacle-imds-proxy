@@ -73,6 +73,10 @@ test-scripts: ## Run shell script tests (bats). No display needed.
 	@command -v bats >/dev/null 2>&1 || { echo "bats not found. Install with: sudo apt install bats"; exit 1; }
 	bats scripts/test-gui-debug.sh scripts/test-ci-coverage.sh
 
+test-recipes: ## Verify docs/recipes.md against the real cloud SDKs. Needs docker, go, socat, jq.
+	@echo "$(INFO_COLOR)Verifying recipes against their SDKs...$(NO_COLOR)"
+	scripts/test-recipes/run.sh $(RECIPES)
+
 test-ui-browser: ## Run UI tests in a real browser (Chromium)
 	@echo "$(INFO_COLOR)Running UI browser tests...$(NO_COLOR)"
 	cd ui && pnpm test --project=browser

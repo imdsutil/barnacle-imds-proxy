@@ -1,0 +1,44 @@
+name: Recipes
+
+# Verifying the recipes means installing five cloud SDKs, a Go module and a
+# PowerShell image, so this runs only when a recipe or the harness changes.
+# It is a separate workflow rather than a job in ci.yml because GitHub filters
+# paths per workflow, not per job.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - docs/recipes.md
+      - scripts/test-recipes/**
+      - .github/workflows/recipes.yml
+  pull_request:
+    paths:
+      - docs/recipes.md
+      - scripts/test-recipes/**
+      - .github/workflows/recipes.yml
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recipes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: scripts/test-recipes/clients/gogcp/go.sum
+
+      - name: Install recipe dependencies
+        run: sudo apt-get update && sudo apt-get install -y socat jq
+
+      - name: Verify recipes against their SDKs
+        run: make test-recipes

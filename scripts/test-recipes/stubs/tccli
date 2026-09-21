@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Copyright 2026 Matt Miller
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Note ExpiredTime and Expiration are siblings of Credentials, not inside it.
+# That is the documented shape, and the recipe's jq depends on it.
+case "$*" in
+  *GetCallerIdentity*) echo '{"AccountId":"100000000001","UserId":"100000000002","Arn":"qcs::cam::uin/100000000001:uin/100000000001","Type":"CAMUser","RequestId":"stub"}' ;;
+  *AssumeRole*)        echo '{"Credentials":{"TmpSecretId":"AKIDSTUB","TmpSecretKey":"stub-key","Token":"stub-token"},"ExpiredTime":1893456000,"Expiration":"2030-01-01T00:00:00Z","RequestId":"stub"}' ;;
+  *) exit 1 ;;
+esac
