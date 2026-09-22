@@ -48,7 +48,14 @@ rewrites `Host` so a PowerShell `HttpListener` accepts the request, and forces
 
 **Verified.** Each recipe speaks its provider's metadata protocol well enough
 that the real SDK completes credential resolution: paths, methods, headers,
-status codes, body shapes, and whether container labels are honoured.
+status codes and body shapes.
+
+**Verified, per label.** Each container label a recipe reads is checked by
+embedding its value in what the stub returns and asserting the value comes
+back through the SDK. An earlier version of this harness claimed to verify
+labels while four of the five stubs ignored their arguments, so a recipe that
+dropped a label passed. If you add a label, add the echo and the assertion
+with it, or the coverage is imaginary.
 
 **Not verified.** That each recipe's `jq` correctly parses the real CLI's
 output. The stubs emit the documented response shape, so a recipe reading a
@@ -69,5 +76,28 @@ One quirk worth knowing: the Go metadata client reports `OnGCE` true whenever
 
 Add the section heading to `SECTIONS` in `extract.py`, write a client under
 `clients/`, and add a `check_*` function plus a `CHECKS` entry in `verify.py`.
+
+Two rules `extract.py` enforces, because breaking either used to ship an
+unverified recipe silently:
+
+- Every ` ```bash ` and ` ```powershell ` block in `docs/recipes.md` must sit
+  under a registered section. Fence prose snippets as ` ```shell ` so they are
+  not read as a recipe.
+- A recipe section may hold only one block per language. Extraction takes the
+  first, so a second would never be verified.
+
 Do not name a client after the SDK's own package: `clients/azure.py` shadows
 the real `azure` namespace package and breaks the import.
+
+## Stubs must echo what they were given
+
+A stub that returns a constant cannot tell a recipe that honours a label from
+one that drops it, because the stub supplies the value either way. Every stub
+embeds the arguments it received into the value it returns, and the assertions
+check for them. `stubs/az` is the clearest example.
+
+The same trap applies to fallbacks. `stubs/gcloud` returns
+`fallback-account@stub-project...` from `config get-value account`,
+deliberately different from the service account label the harness injects. It
+used to return the same address, which is why the GCP label check could not
+fail.
