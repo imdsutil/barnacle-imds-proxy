@@ -13,5 +13,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Stands in for `aliyun sts AssumeRole ... --output json`.
-echo '{"RequestId":"stub","Credentials":{"AccessKeyId":"STS.STUB","AccessKeySecret":"stub-secret","SecurityToken":"stub-token","Expiration":"2030-01-01T00:00:00Z"},"AssumedRoleUser":{"Arn":"acs:ram::1:role/r","AssumedRoleId":"1"}}'
+# Stands in for `aliyun sts AssumeRole ... --output json`. Echoes back the
+# role ARN it was given, so a test can prove it reached the CLI rather than
+# being silently dropped.
+arn=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --RoleArn) arn="$2"; shift ;;
+  esac
+  shift
+done
+[ -n "$arn" ] || arn="none"
+echo "{\"RequestId\":\"stub\",\"Credentials\":{\"AccessKeyId\":\"STS.STUB-arn-$arn\",\"AccessKeySecret\":\"stub-secret\",\"SecurityToken\":\"stub-token\",\"Expiration\":\"2030-01-01T00:00:00Z\"},\"AssumedRoleUser\":{\"Arn\":\"acs:ram::1:role/r\",\"AssumedRoleId\":\"1\"}}"

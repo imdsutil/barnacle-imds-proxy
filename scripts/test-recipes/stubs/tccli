@@ -15,8 +15,20 @@
 
 # Note ExpiredTime and Expiration are siblings of Credentials, not inside it.
 # That is the documented shape, and the recipe's jq depends on it.
-case "$*" in
+# AssumeRole echoes back the role name from --RoleArn, so a test can prove the
+# label reached the CLI rather than being silently dropped.
+args="$*"
+arn=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --RoleArn) arn="$2"; shift ;;
+  esac
+  shift
+done
+role="none"
+case "$arn" in *roleName/*) role="${arn##*roleName/}" ;; esac
+case "$args" in
   *GetCallerIdentity*) echo '{"AccountId":"100000000001","UserId":"100000000002","Arn":"qcs::cam::uin/100000000001:uin/100000000001","Type":"CAMUser","RequestId":"stub"}' ;;
-  *AssumeRole*)        echo '{"Credentials":{"TmpSecretId":"AKIDSTUB","TmpSecretKey":"stub-key","Token":"stub-token"},"ExpiredTime":1893456000,"Expiration":"2030-01-01T00:00:00Z","RequestId":"stub"}' ;;
+  *AssumeRole*)        echo "{\"Credentials\":{\"TmpSecretId\":\"AKIDSTUB-role-$role\",\"TmpSecretKey\":\"stub-key\",\"Token\":\"stub-token\"},\"ExpiredTime\":1893456000,\"Expiration\":\"2030-01-01T00:00:00Z\",\"RequestId\":\"stub\"}" ;;
   *) exit 1 ;;
 esac

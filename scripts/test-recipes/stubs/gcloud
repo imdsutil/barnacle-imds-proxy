@@ -13,9 +13,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-case "$*" in
-  *print-access-token*)   echo "ya29.STUB-TOKEN" ;;
+# Echoes back the service account it was told to impersonate, so a test can
+# prove it reached the CLI rather than being silently dropped. The account
+# `config get-value account` falls back to differs from the label the harness
+# injects, so the label path and the fallback path can be told apart.
+args="$*"
+sa="none"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --impersonate-service-account=*) sa="${1#*=}" ;;
+    --impersonate-service-account)   sa="$2"; shift ;;
+  esac
+  shift
+done
+case "$args" in
+  *print-access-token*)   echo "ya29.STUB-sa-$sa" ;;
   *"get-value project"*)  echo "stub-project" ;;
-  *"get-value account"*)  echo "stub-sa@stub-project.iam.gserviceaccount.com" ;;
+  *"get-value account"*)  echo "fallback-account@stub-project.iam.gserviceaccount.com" ;;
   *) exit 1 ;;
 esac

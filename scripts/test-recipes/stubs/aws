@@ -14,4 +14,14 @@
 # limitations under the License.
 
 # Stands in for `aws sts get-session-token --query Credentials --output json`.
-echo '{"AccessKeyId":"ASIASTUB","SecretAccessKey":"stub-secret","SessionToken":"stub-token","Expiration":"2030-01-01T00:00:00+00:00"}'
+# Echoes back the profile it was given, from AWS_PROFILE or --profile, so a
+# test can prove it reached the CLI rather than being silently dropped.
+profile="${AWS_PROFILE:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --profile) profile="$2"; shift ;;
+  esac
+  shift
+done
+[ -n "$profile" ] || profile="none"
+echo "{\"AccessKeyId\":\"ASIASTUB-profile-$profile\",\"SecretAccessKey\":\"stub-secret\",\"SessionToken\":\"stub-token\",\"Expiration\":\"2030-01-01T00:00:00+00:00\"}"
