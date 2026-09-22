@@ -41,6 +41,8 @@ SHIM_HOST = "host.docker.internal:8080"
 # Ports are fixed per provider so a failure is easy to reproduce by hand.
 PORTS = {"aws": 19101, "azure": 19102, "gcp": 19103, "multi": 19104}
 SHIM_PORTS = {k: v + 50 for k, v in PORTS.items()}
+# The multi-cloud recipe is served through two shims, one per label set.
+MULTI_AZURE_SHIM = SHIM_PORTS["multi"] + 1
 
 results: list[tuple[str, bool, str]] = []
 procs: list[subprocess.Popen] = []
@@ -98,6 +100,48 @@ def wait_for_port(port: int, timeout: float = 20.0) -> bool:
     return False
 
 
+def port_in_use(port: int) -> bool:
+    import socket
+
+    try:
+        with socket.create_connection(("127.0.0.1", port), 0.5):
+            return True
+    except OSError:
+        return False
+
+
+def ports_for(name: str) -> list[int]:
+    """Every port this check binds. Alibaba and Tencent bind none: they run
+    entirely inside a Docker network."""
+    if name not in PORTS:
+        return []
+    ports = [PORTS[name], SHIM_PORTS[name]]
+    if name == "multi":
+        ports.append(MULTI_AZURE_SHIM)
+    return ports
+
+
+def require_listening(what: str, port: int, proc: subprocess.Popen | None = None) -> None:
+    """An answering port is not proof that we are the one answering.
+
+    A listener leaked by an interrupted run answers just as well, while the
+    process started here fails to bind and exits into DEVNULL. The harness
+    then tests the leftover instead of the recipe under test and passes.
+    """
+    if not wait_for_port(port):
+        raise RuntimeError(f"{what} never listened on {port}")
+    if proc is None:
+        return
+    try:
+        proc.wait(timeout=0.5)
+    except subprocess.TimeoutExpired:
+        return
+    raise RuntimeError(
+        f"{what} exited with {proc.returncode} while {port} still answers: "
+        "another process holds that port"
+    )
+
+
 def wait_for_http(base: str, timeout: float = 60.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -124,9 +168,18 @@ def stop_all() -> None:
             proc.kill()
         except OSError:
             pass
+    # Reap them, so the port is released before the next variant rebinds it.
+    # No pattern-matching kill runs here: the recipe execs socat, so the child
+    # started here is socat itself and killing its group reaches every handler
+    # it forked. A `pkill -f TCP-LISTEN:191` also matched ports 191, 1910-1919
+    # and 19100-19199 belonging to anything else on the machine. Leftovers from
+    # an earlier run are refused by the preflight in main instead.
+    for proc in procs:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
     procs.clear()
-    # socat is exec'd by the recipe, so it can outlive the shell we spawned.
-    subprocess.run(["pkill", "-f", "TCP-LISTEN:191"], check=False)
 
 
 def result_line(output: str) -> str:
@@ -174,6 +227,9 @@ def docker(*args: str, check: bool = True) -> subprocess.CompletedProcess:
 
 
 def start_container(name: str, *args: str, net: str = "", ip: str = "", publish: str = "") -> None:
+    # Registered before it exists, so a create that fails or is interrupted
+    # halfway is still cleaned up rather than left for the next run to trip on.
+    CONTAINERS.append(name)
     docker("rm", "-f", name, check=False)
     cmd = ["run", "-d", "--name", name, "--add-host", "host.docker.internal:127.0.0.1"]
     if net:
@@ -184,7 +240,6 @@ def start_container(name: str, *args: str, net: str = "", ip: str = "", publish:
         cmd += ["-p", publish]
     cmd += [IMAGE, *args]
     docker(*cmd)
-    CONTAINERS.append(name)
 
 
 def cleanup_docker() -> None:
@@ -199,18 +254,16 @@ def cleanup_docker() -> None:
 def serve(name: str, variant: str, labels: str) -> str:
     """Start one recipe and the proxy shim in front of it. Returns a base URL."""
     port, shim_port = PORTS[name], SHIM_PORTS[name]
+    proc = None
     if variant == "bash":
-        start_recipe(name, port)
+        proc = start_recipe(name, port)
     else:
         start_container(
             f"recipe-{name}", "pwsh-recipe", f"/blocks/{name}.ps1",
             publish=f"127.0.0.1:{port}:80",
         )
-    if not wait_for_port(port):
-        raise RuntimeError(f"{name} {variant} never listened on {port}")
-    start_shim(shim_port, str(port), labels)
-    if not wait_for_port(shim_port):
-        raise RuntimeError(f"shim for {name} never listened on {shim_port}")
+    require_listening(f"{name} {variant}", port, proc)
+    require_listening(f"shim for {name}", shim_port, start_shim(shim_port, str(port), labels))
 
     base = f"http://127.0.0.1:{shim_port}"
     # A published container port accepts connections before the process
@@ -243,9 +296,18 @@ def check_aws(variant: str) -> None:
     ok, detail = run_client("aws.py", [base], env_with_stubs())
     record(f"aws/{variant} botocore resolves credentials", ok, detail)
 
+    # The stub aws echoes the profile it was called with, and env_with_stubs
+    # drops any real AWS_PROFILE, so a recipe that ignores the label returns
+    # ASIASTUB-profile-none here.
+    record(f"aws/{variant} credentials come from the labelled profile",
+           ok and "ASIASTUB-profile-stub-profile" in detail, detail)
+
 
 def check_gcp(variant: str) -> None:
-    labels = '{"GCP_SERVICE_ACCOUNT":"stub-sa@stub-project.iam.gserviceaccount.com"}'
+    # One constant for the label and for what both clients expect back, so the
+    # two cannot drift apart and stop testing anything.
+    sa = "stub-sa@stub-project.iam.gserviceaccount.com"
+    labels = f'{{"GCP_SERVICE_ACCOUNT":"{sa}"}}'
     base = serve("gcp", variant, labels)
     host = base.replace("http://", "")
 
@@ -254,9 +316,25 @@ def check_gcp(variant: str) -> None:
     flavor = headers.get("Metadata-Flavor")
     record(f"gcp/{variant} 404 still sends Metadata-Flavor", status == 404 and flavor == "Google", f"{status} {flavor}")
 
-    env = env_with_stubs({"GCE_METADATA_HOST": host, "GCE_METADATA_IP": host})
+    # The stub gcloud mints the token for whatever it was asked to
+    # impersonate, so this fails if the label never reaches the CLI.
+    status, _, body = http(f"{base}/computeMetadata/v1/instance/service-accounts/default/token",
+                           labels=labels)
+    record(f"gcp/{variant} token is minted for the labelled account",
+           f"ya29.STUB-sa-{sa}" in body, f"{status} {body[:80]!r}")
+
+    env = env_with_stubs({
+        "GCE_METADATA_HOST": host,
+        "GCE_METADATA_IP": host,
+        "EXPECT_SA_EMAIL": sa,
+    })
     ok, detail = run_client("gcp.py", [], env)
     record(f"gcp/{variant} google-auth resolves credentials", ok, detail)
+
+    # The stub gcloud's `config get-value account` fallback is deliberately a
+    # different address, so a recipe that ignores the label reports that one.
+    record(f"gcp/{variant} email comes from the label, not the gcloud fallback",
+           ok and f"email={sa}" in detail, detail)
 
     # The Go client asks for the email path directly rather than recursively,
     # so it fails on recipes that only implement the Python client's route.
@@ -278,39 +356,64 @@ def check_azure(variant: str) -> None:
 
 def check_multi(variant: str) -> None:
     port = PORTS["multi"]
+    proc = None
     if variant == "bash":
-        start_recipe("multi", port)
+        proc = start_recipe("multi", port)
     else:
         start_container("recipe-multi", "pwsh-recipe", "/blocks/multi.ps1",
                         publish=f"127.0.0.1:{port}:80")
-    if not wait_for_port(port):
-        raise RuntimeError(f"multi {variant} never listened on {port}")
+    require_listening(f"multi {variant}", port, proc)
 
-    aws_shim, azure_shim = SHIM_PORTS["multi"], SHIM_PORTS["multi"] + 1
-    start_shim(aws_shim, str(port), '{"CLOUD_PROVIDER":"aws","AWS_PROFILE":"p","AWS_DEFAULT_REGION":"eu-west-2"}')
-    start_shim(azure_shim, str(port), '{"CLOUD_PROVIDER":"azure","AZURE_CLIENT_ID":"stub-client-id"}')
-    wait_for_port(aws_shim)
-    wait_for_port(azure_shim)
-    if not wait_for_http(f"http://127.0.0.1:{aws_shim}"):
+    aws_shim, azure_shim = SHIM_PORTS["multi"], MULTI_AZURE_SHIM
+    require_listening("multi aws shim", aws_shim, start_shim(
+        aws_shim, str(port),
+        '{"CLOUD_PROVIDER":"aws","AWS_PROFILE":"p","AWS_DEFAULT_REGION":"eu-west-2"}'))
+    require_listening("multi azure shim", azure_shim, start_shim(
+        azure_shim, str(port),
+        '{"CLOUD_PROVIDER":"azure","AZURE_CLIENT_ID":"stub-client-id"}'))
+    aws_base, azure_base = f"http://127.0.0.1:{aws_shim}", f"http://127.0.0.1:{azure_shim}"
+    if not wait_for_http(aws_base):
         raise RuntimeError(f"multi {variant} never answered an HTTP request")
 
-    ok, detail = run_client("aws.py", [f"http://127.0.0.1:{aws_shim}"], env_with_stubs())
+    ok, detail = run_client("aws.py", [aws_base], env_with_stubs())
     record(f"multi/{variant} routes aws by label", ok, detail)
 
-    env = env_with_stubs({"AZURE_POD_IDENTITY_AUTHORITY_HOST": f"http://127.0.0.1:{azure_shim}"})
+    env = env_with_stubs({"AZURE_POD_IDENTITY_AUTHORITY_HOST": azure_base})
     ok, detail = run_client("azure_client.py", ["https://vault.azure.net"], env)
     record(f"multi/{variant} routes azure by label", ok, detail)
+
+    # The two paths above are disjoint, so both succeed whether or not the
+    # recipe reads CLOUD_PROVIDER at all. Only a refusal proves the gate is
+    # there: each provider's path must 404 under the other's label.
+    status, _, body = http(f"{azure_base}/latest/meta-data/iam/security-credentials/")
+    record(f"multi/{variant} azure label refuses the aws path", status == 404,
+           f"{status} {body[:30]!r}")
+
+    status, _, body = http(
+        f"{aws_base}/metadata/identity/oauth2/token?resource=https://vault.azure.net")
+    record(f"multi/{variant} aws label refuses the azure path", status == 404,
+           f"{status} {body[:30]!r}")
+
+    # The region branch has no provider gate, so this only asserts the label.
+    status, _, body = http(f"{aws_base}/latest/meta-data/placement/region")
+    record(f"multi/{variant} region honours the label", body.strip() == "eu-west-2",
+           f"{status} {body[:30]!r}")
 
 
 def check_networked(name: str, variant: str, subnet: str, server_ip: str,
                     labels: str, client: str, client_args: list[str],
-                    add_host: str = "") -> None:
+                    add_host: str = "") -> tuple[bool, str]:
     """Alibaba and Tencent hardcode their metadata endpoint, so the client has
     to meet the recipe at that exact address on a Docker network."""
     net = f"recipe-net-{name}"
+    # Registered before it exists, so an interrupted run still removes it.
+    # A leaked container from an earlier run keeps the old network alive and
+    # makes both the remove and the create below fail, and every later run
+    # then fails with a message that reads like a broken recipe.
+    NETWORKS.append(net)
+    docker("rm", "-f", f"recipe-{name}", f"shim-{name}", check=False)
     docker("network", "rm", net, check=False)
     docker("network", "create", "--subnet", subnet, net)
-    NETWORKS.append(net)
 
     recipe_ip = server_ip.rsplit(".", 1)[0] + ".10"
     role = "bash-recipe" if variant == "bash" else "pwsh-recipe"
@@ -327,24 +430,37 @@ def check_networked(name: str, variant: str, subnet: str, server_ip: str,
         cmd += ["--add-host", add_host]
     cmd += [IMAGE, "client", client, *client_args]
     proc = subprocess.run(["docker", *cmd], capture_output=True, text=True, timeout=180)
-    record(f"{name}/{variant} SDK resolves credentials", proc.returncode == 0,
-           result_line(proc.stdout + proc.stderr))
+    ok, detail = proc.returncode == 0, result_line(proc.stdout + proc.stderr)
+    record(f"{name}/{variant} SDK resolves credentials", ok, detail)
+    return ok, detail
 
 
 def check_alibaba(variant: str) -> None:
-    check_networked(
+    arn = "acs:ram::1:role/r"
+    ok, detail = check_networked(
         "alibaba", variant, "100.100.100.0/24", "100.100.100.200",
-        '{"ALIBABA_ROLE":"stub-ram-role","ALIBABA_ROLE_ARN":"acs:ram::1:role/r"}',
+        f'{{"ALIBABA_ROLE":"stub-ram-role","ALIBABA_ROLE_ARN":"{arn}"}}',
         "alibaba.py", ["stub-ram-role"],
     )
+    # ALIBABA_ROLE is covered by the check above, because the client asks for
+    # that exact role name and the listing has to return it. ALIBABA_ROLE_ARN
+    # reaches nothing but the CLI, so only the echoed key id proves it arrived.
+    record(f"alibaba/{variant} credentials come from the labelled role arn",
+           ok and f"STS.STUB-arn-{arn}" in detail, detail)
 
 
 def check_tencent(variant: str) -> None:
-    check_networked(
+    role = "stub-cam-role"
+    ok, detail = check_networked(
         "tencent", variant, "172.31.240.0/24", "172.31.240.23",
-        '{"TENCENT_ROLE":"stub-cam-role"}',
+        f'{{"TENCENT_ROLE":"{role}"}}',
         "tencent.py", [], add_host="metadata.tencentyun.com:172.31.240.23",
     )
+    # The listing and the credentials path use the same variable, so they
+    # agree whatever the label says. This adds that the label is what the
+    # recipe built the role arn from.
+    record(f"tencent/{variant} the assumed role comes from the label",
+           ok and f"AKIDSTUB-role-{role}" in detail, detail)
 
 
 CHECKS = {
@@ -357,12 +473,34 @@ CHECKS = {
 }
 
 
+def on_signal(signum: int, _frame) -> None:
+    """CI cancels a job with SIGTERM, and so does every `timeout`. Without
+    this the run leaks its containers, networks and listeners, and the leak
+    turns the next run into a false pass or a run of identical failures."""
+    signal.signal(signum, signal.SIG_DFL)  # a second signal kills outright
+    print(f"\ninterrupted by {signal.Signals(signum).name}, cleaning up", file=sys.stderr)
+    stop_all()
+    cleanup_docker()
+    sys.exit(128 + signum)
+
+
 def main() -> int:
     only = sys.argv[1:] or list(CHECKS)
     for name in only:
         if name not in CHECKS:
             print(f"unknown recipe: {name}", file=sys.stderr)
             return 2
+
+    busy = [port for name in only for port in ports_for(name) if port_in_use(port)]
+    if busy:
+        print(
+            f"refusing to run: {', '.join(str(p) for p in busy)} already in use.\n"
+            "A listener left behind by an interrupted run answers for the recipe\n"
+            "under test, which turns a broken recipe into a pass. Stop whatever\n"
+            "holds these ports first.",
+            file=sys.stderr,
+        )
+        return 2
 
     for variant in ("bash", "powershell"):
         for name in only:
@@ -386,6 +524,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
     try:
         sys.exit(main())
     finally:
