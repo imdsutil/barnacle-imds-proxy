@@ -24,6 +24,12 @@ CI runs it only when `docs/recipes.md` or this directory changes.
 Nothing retries. The recipes used to serve one request per `nc` invocation and
 were unreachable while the port rebound, and a retrying harness hid it.
 
+Ports, container names and network names are all per run, so two runs on one
+machine do not collide and a listener left by an interrupted run cannot be
+mistaken for the recipe under test. What each bash recipe printed is kept in
+`logs/`, and the tail of it appears in the failure message when a recipe never
+starts.
+
 ## How each provider is reached
 
 | Provider | Client | Mechanism |

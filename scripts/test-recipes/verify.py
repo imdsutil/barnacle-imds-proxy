@@ -38,11 +38,22 @@ VENV_PY = HERE / ".venv" / "bin" / "python"
 PWSH_IMAGE = "barnacle-recipe-pwsh"
 SHIM_HOST = "host.docker.internal:8080"
 
-# Ports are fixed per provider so a failure is easy to reproduce by hand.
-PORTS = {"aws": 19101, "azure": 19102, "gcp": 19103, "multi": 19104}
-SHIM_PORTS = {k: v + 50 for k, v in PORTS.items()}
-# The multi-cloud recipe is served through two shims, one per label set.
-MULTI_AZURE_SHIM = SHIM_PORTS["multi"] + 1
+# Ports are allocated per run rather than fixed. Fixed ports meant two runs on
+# one machine collided, and a listener leaked by an interrupted run could be
+# mistaken for the recipe under test. The kernel will not hand out a port that
+# something already holds, so that whole class is gone. Container and network
+# names carry the same run id for the same reason.
+RUN_ID = os.getpid()
+LOGS = HERE / "logs"
+
+
+def free_port() -> int:
+    """A port nobody is listening on, chosen by the kernel."""
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 results: list[tuple[str, bool, str]] = []
 procs: list[subprocess.Popen] = []
@@ -64,15 +75,28 @@ def env_with_stubs(extra: dict[str, str] | None = None) -> dict[str, str]:
 
 
 def start_recipe(name: str, port: int) -> subprocess.Popen:
+    # Kept on disk rather than discarded. A recipe that dies on a syntax error
+    # or a missing dependency used to leave nothing but "never listened".
+    LOGS.mkdir(parents=True, exist_ok=True)
+    log = (LOGS / f"{name}.log").open("w")
     proc = subprocess.Popen(
         ["bash", str(BLOCKS / f"{name}.sh"), str(port)],
         env=env_with_stubs(),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
         start_new_session=True,
     )
     procs.append(proc)
     return proc
+
+
+def recipe_output(name: str, limit: int = 5) -> str:
+    """The tail of what a recipe printed, for a failure message."""
+    log = LOGS / f"{name}.log"
+    if not log.exists():
+        return ""
+    lines = [l.strip() for l in log.read_text().splitlines() if l.strip()]
+    return " | ".join(lines[-limit:])
 
 
 def start_shim(listen: int, target: str, labels: str = "") -> subprocess.Popen:
@@ -100,28 +124,8 @@ def wait_for_port(port: int, timeout: float = 20.0) -> bool:
     return False
 
 
-def port_in_use(port: int) -> bool:
-    import socket
-
-    try:
-        with socket.create_connection(("127.0.0.1", port), 0.5):
-            return True
-    except OSError:
-        return False
-
-
-def ports_for(name: str) -> list[int]:
-    """Every port this check binds. Alibaba and Tencent bind none: they run
-    entirely inside a Docker network."""
-    if name not in PORTS:
-        return []
-    ports = [PORTS[name], SHIM_PORTS[name]]
-    if name == "multi":
-        ports.append(MULTI_AZURE_SHIM)
-    return ports
-
-
-def require_listening(what: str, port: int, proc: subprocess.Popen | None = None) -> None:
+def require_listening(what: str, port: int, proc: subprocess.Popen | None = None,
+                      log_name: str = "") -> None:
     """An answering port is not proof that we are the one answering.
 
     A listener leaked by an interrupted run answers just as well, while the
@@ -129,7 +133,10 @@ def require_listening(what: str, port: int, proc: subprocess.Popen | None = None
     then tests the leftover instead of the recipe under test and passes.
     """
     if not wait_for_port(port):
-        raise RuntimeError(f"{what} never listened on {port}")
+        printed = recipe_output(log_name) if log_name else ""
+        raise RuntimeError(
+            f"{what} never listened on {port}" + (f"; it printed: {printed}" if printed else "")
+        )
     if proc is None:
         return
     try:
@@ -242,6 +249,17 @@ def start_container(name: str, *args: str, net: str = "", ip: str = "", publish:
     docker(*cmd)
 
 
+def container_ip(name: str, net: str) -> str:
+    """The address Docker gave a container on one network."""
+    out = docker(
+        "inspect", "-f",
+        "{{(index .NetworkSettings.Networks \"" + net + "\").IPAddress}}", name,
+    ).stdout.strip()
+    if not out:
+        raise RuntimeError(f"{name} has no address on {net}")
+    return out
+
+
 def cleanup_docker() -> None:
     for name in CONTAINERS:
         docker("rm", "-f", name, check=False)
@@ -253,16 +271,16 @@ def cleanup_docker() -> None:
 
 def serve(name: str, variant: str, labels: str) -> str:
     """Start one recipe and the proxy shim in front of it. Returns a base URL."""
-    port, shim_port = PORTS[name], SHIM_PORTS[name]
+    port, shim_port = free_port(), free_port()
     proc = None
     if variant == "bash":
         proc = start_recipe(name, port)
     else:
         start_container(
-            f"recipe-{name}", "pwsh-recipe", f"/blocks/{name}.ps1",
+            f"recipe-{name}-{RUN_ID}", "pwsh-recipe", f"/blocks/{name}.ps1",
             publish=f"127.0.0.1:{port}:80",
         )
-    require_listening(f"{name} {variant}", port, proc)
+    require_listening(f"{name} {variant}", port, proc, name if variant == "bash" else "")
     require_listening(f"shim for {name}", shim_port, start_shim(shim_port, str(port), labels))
 
     base = f"http://127.0.0.1:{shim_port}"
@@ -355,16 +373,17 @@ def check_azure(variant: str) -> None:
 
 
 def check_multi(variant: str) -> None:
-    port = PORTS["multi"]
+    port = free_port()
     proc = None
     if variant == "bash":
         proc = start_recipe("multi", port)
     else:
-        start_container("recipe-multi", "pwsh-recipe", "/blocks/multi.ps1",
+        start_container(f"recipe-multi-{RUN_ID}", "pwsh-recipe", "/blocks/multi.ps1",
                         publish=f"127.0.0.1:{port}:80")
-    require_listening(f"multi {variant}", port, proc)
+    require_listening(f"multi {variant}", port, proc, "multi" if variant == "bash" else "")
 
-    aws_shim, azure_shim = SHIM_PORTS["multi"], MULTI_AZURE_SHIM
+    # Two shims, one per label set, so one recipe is driven as both providers.
+    aws_shim, azure_shim = free_port(), free_port()
     require_listening("multi aws shim", aws_shim, start_shim(
         aws_shim, str(port),
         '{"CLOUD_PROVIDER":"aws","AWS_PROFILE":"p","AWS_DEFAULT_REGION":"eu-west-2"}'))
@@ -400,34 +419,43 @@ def check_multi(variant: str) -> None:
            f"{status} {body[:30]!r}")
 
 
-def check_networked(name: str, variant: str, subnet: str, server_ip: str,
-                    labels: str, client: str, client_args: list[str],
-                    add_host: str = "") -> tuple[bool, str]:
+def check_networked(name: str, variant: str, labels: str, client: str,
+                    client_args: list[str], subnet: str = "", server_ip: str = "",
+                    add_host_name: str = "") -> tuple[bool, str]:
     """Alibaba and Tencent hardcode their metadata endpoint, so the client has
-    to meet the recipe at that exact address on a Docker network."""
-    net = f"recipe-net-{name}"
+    to meet the recipe at that exact address on a Docker network.
+
+    Alibaba hardcodes an IP, so that network needs a fixed subnet. Tencent
+    hardcodes a DNS name, so Docker picks its subnet and the name is mapped to
+    whatever address the shim ends up with. Asking for a subnet we do not need
+    only risks colliding with an existing network on the host.
+    """
+    net = f"recipe-net-{name}-{RUN_ID}"
     # Registered before it exists, so an interrupted run still removes it.
     # A leaked container from an earlier run keeps the old network alive and
     # makes both the remove and the create below fail, and every later run
     # then fails with a message that reads like a broken recipe.
+    recipe_name, shim_name = f"recipe-{name}-{RUN_ID}", f"shim-{name}-{RUN_ID}"
     NETWORKS.append(net)
-    docker("rm", "-f", f"recipe-{name}", f"shim-{name}", check=False)
+    docker("rm", "-f", recipe_name, shim_name, check=False)
     docker("network", "rm", net, check=False)
-    docker("network", "create", "--subnet", subnet, net)
+    docker("network", "create", *(["--subnet", subnet] if subnet else []), net)
 
-    recipe_ip = server_ip.rsplit(".", 1)[0] + ".10"
     role = "bash-recipe" if variant == "bash" else "pwsh-recipe"
     args = (f"/blocks/{name}.sh", "80") if variant == "bash" else (f"/blocks/{name}.ps1",)
-    start_container(f"recipe-{name}", role, *args, net=net, ip=recipe_ip)
+    recipe_ip = server_ip.rsplit(".", 1)[0] + ".10" if server_ip else ""
+    start_container(recipe_name, role, *args, net=net, ip=recipe_ip)
+    recipe_ip = recipe_ip or container_ip(recipe_name, net)
 
     # The shim sits on the address the SDK insists on talking to.
-    start_container(f"shim-{name}", "shim", "80", f"{recipe_ip}:80", SHIM_HOST, labels,
+    start_container(shim_name, "shim", "80", f"{recipe_ip}:80", SHIM_HOST, labels,
                     net=net, ip=server_ip)
+    shim_ip = server_ip or container_ip(shim_name, net)
     time.sleep(8)
 
     cmd = ["run", "--rm", "--network", net]
-    if add_host:
-        cmd += ["--add-host", add_host]
+    if add_host_name:
+        cmd += ["--add-host", f"{add_host_name}:{shim_ip}"]
     cmd += [IMAGE, "client", client, *client_args]
     proc = subprocess.run(["docker", *cmd], capture_output=True, text=True, timeout=180)
     ok, detail = proc.returncode == 0, result_line(proc.stdout + proc.stderr)
@@ -437,10 +465,13 @@ def check_networked(name: str, variant: str, subnet: str, server_ip: str,
 
 def check_alibaba(variant: str) -> None:
     arn = "acs:ram::1:role/r"
+    # The Alibaba SDK dials 100.100.100.200 directly, so this network has to
+    # carry that address.
     ok, detail = check_networked(
-        "alibaba", variant, "100.100.100.0/24", "100.100.100.200",
+        "alibaba", variant,
         f'{{"ALIBABA_ROLE":"stub-ram-role","ALIBABA_ROLE_ARN":"{arn}"}}',
         "alibaba.py", ["stub-ram-role"],
+        subnet="100.100.100.0/24", server_ip="100.100.100.200",
     )
     # ALIBABA_ROLE is covered by the check above, because the client asks for
     # that exact role name and the listing has to return it. ALIBABA_ROLE_ARN
@@ -451,10 +482,13 @@ def check_alibaba(variant: str) -> None:
 
 def check_tencent(variant: str) -> None:
     role = "stub-cam-role"
+    # The Tencent SDK dials a DNS name, so Docker picks the subnet and the name
+    # is mapped to whatever the shim gets. The old fixed 172.31.240.0/24 sat
+    # inside Docker's default pool and could collide with an existing network.
     ok, detail = check_networked(
-        "tencent", variant, "172.31.240.0/24", "172.31.240.23",
+        "tencent", variant,
         f'{{"TENCENT_ROLE":"{role}"}}',
-        "tencent.py", [], add_host="metadata.tencentyun.com:172.31.240.23",
+        "tencent.py", [], add_host_name="metadata.tencentyun.com",
     )
     # The listing and the credentials path use the same variable, so they
     # agree whatever the label says. This adds that the label is what the
@@ -490,17 +524,6 @@ def main() -> int:
         if name not in CHECKS:
             print(f"unknown recipe: {name}", file=sys.stderr)
             return 2
-
-    busy = [port for name in only for port in ports_for(name) if port_in_use(port)]
-    if busy:
-        print(
-            f"refusing to run: {', '.join(str(p) for p in busy)} already in use.\n"
-            "A listener left behind by an interrupted run answers for the recipe\n"
-            "under test, which turns a broken recipe into a pass. Stop whatever\n"
-            "holds these ports first.",
-            file=sys.stderr,
-        )
-        return 2
 
     for variant in ("bash", "powershell"):
         for name in only:
