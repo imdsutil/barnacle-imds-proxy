@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -214,4 +215,51 @@ func TestConcurrentTimeouts(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+// The backend's proxy socket server has no idle timeout, so any connection the
+// proxy leaves idle stays open for good. Every call must close its connection.
+func TestBackendCallsDoNotLeaveConnectionsOpen(t *testing.T) {
+	var open atomic.Int64
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"url":"http://localhost:8080"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed, http.StateHijacked:
+			open.Add(-1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	originalDial := backendDial
+	backendDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", server.Listener.Addr().String())
+	}
+	t.Cleanup(func() { backendDial = originalDial })
+
+	for i := 0; i < 5; i++ {
+		if _, _, err := queryBackendForIP(context.Background(), "10.0.0.1"); err != nil {
+			t.Fatalf("queryBackendForIP: %v", err)
+		}
+		if _, err := fetchForwardURL(context.Background()); err != nil {
+			t.Fatalf("fetchForwardURL: %v", err)
+		}
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for open.Load() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := open.Load(); n != 0 {
+		t.Errorf("want 0 open connections after calls finish, got %d", n)
+	}
 }

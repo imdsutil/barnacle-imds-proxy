@@ -302,8 +302,11 @@ func queryBackendForIP(ctx context.Context, ip string) (*lookupResponse, bool, e
 	}
 
 	client := &http.Client{
+		// Each call builds its own transport, so an idle connection would never
+		// be reused or closed. Close it when the call ends.
 		Transport: &http.Transport{
-			DialContext: backendDial,
+			DialContext:       backendDial,
+			DisableKeepAlives: true,
 		},
 		Timeout: 5 * time.Second,
 	}
@@ -343,8 +346,11 @@ func queryBackendForIP(ctx context.Context, ip string) (*lookupResponse, bool, e
 
 func fetchForwardURL(ctx context.Context) (string, error) {
 	client := &http.Client{
+		// Each call builds its own transport, so an idle connection would never
+		// be reused or closed. Close it when the call ends.
 		Transport: &http.Transport{
-			DialContext: backendDial,
+			DialContext:       backendDial,
+			DisableKeepAlives: true,
 		},
 		Timeout: 10 * time.Second,
 	}
