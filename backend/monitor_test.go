@@ -181,6 +181,9 @@ func TestMonitorDockerEventsContainerStartUntracked(t *testing.T) {
 	t.Cleanup(resetTracking)
 	resetManagedNetworks()
 	t.Cleanup(resetManagedNetworks)
+	managedNetworksMutex.Lock()
+	managedNetworks = []string{".imds-169.254.169.0"}
+	managedNetworksMutex.Unlock()
 
 	containerID := "monitor-start-abc"
 	before := container.InspectResponse{
@@ -203,7 +206,6 @@ func TestMonitorDockerEventsContainerStartUntracked(t *testing.T) {
 
 	cli := newMonitorDockerClient()
 	cli.fakeDockerClient.inspectSequence = []container.InspectResponse{before, after}
-	cli.fakeDockerClient.networkList = []network.Summary{{Name: ".imds-169.254.169.0"}}
 
 	withDockerClient(t, cli)
 	done := withShutdownChan(t)

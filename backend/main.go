@@ -628,23 +628,6 @@ func monitorDockerEvents() {
 
 	logger.Infof("Started monitoring Docker container events")
 
-	// If we have saved network config, reconcile networks to match.
-	// Otherwise just discover what's already there (compose defaults).
-	savedNetConfig := settings.Get().NetworkConfig
-
-	if len(savedNetConfig) > 0 {
-		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		if err := reconcileNetworks(rctx, dockerClient, savedNetConfig); err != nil {
-			logger.Errorf("Failed to reconcile networks on startup: %v", err)
-		}
-		cancel()
-	} else {
-		// No saved config -- discover existing networks (compose defaults)
-		if err := discoverManagedNetworks(ctx, dockerClient); err != nil {
-			logger.Errorf("Failed to discover managed networks: %v", err)
-		}
-	}
-
 	// Scan existing containers
 	if err := scanExistingContainers(ctx, dockerClient); err != nil {
 		logger.Errorf("Failed to scan existing containers: %v", err)
