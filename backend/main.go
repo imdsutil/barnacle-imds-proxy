@@ -204,9 +204,8 @@ func (s *settingsStore) Set(v Settings) {
 }
 
 var (
-	settings         = &settingsStore{}
-	settingsPath     = "/data/settings.json"
-	proxyComposePath = "/imds-proxy-compose.yaml"
+	settings     = &settingsStore{}
+	settingsPath = "/data/settings.json"
 
 	managedNetworks      []string
 	managedNetworksMutex sync.RWMutex
@@ -343,10 +342,8 @@ func main() {
 	}
 	router.Listener = ln
 
-	router.GET("/hello", hello)
 	router.GET("/settings", getSettings)
 	router.POST("/settings", saveSettings)
-	router.GET("/proxy-compose", getProxyCompose)
 	router.GET("/containers", getContainers)
 	router.GET("/compose-project-name", getComposeProjectName)
 
@@ -378,26 +375,6 @@ func startProxySocketServer(socketPath string) {
 
 func listen(path string) (net.Listener, error) {
 	return net.Listen("unix", path)
-}
-
-func getLocalIP() (string, error) {
-	hostname, err := os.Hostname()
-	if err != nil {
-		return "", err
-	}
-
-	addrs, err := net.LookupIP(hostname)
-	if err != nil {
-		return "", err
-	}
-
-	for _, addr := range addrs {
-		if addr.To4() != nil && !addr.IsLoopback() {
-			return addr.String(), nil
-		}
-	}
-
-	return "", errors.New("no IPv4 address found")
 }
 
 func updateIPIndex(containerID string) {
@@ -463,18 +440,6 @@ func shortID(containerID string) string {
 	return containerID
 }
 
-func hello(ctx echo.Context) error {
-	ip, err := getLocalIP()
-	if err != nil {
-		ip = "unknown"
-	}
-	return ctx.JSON(http.StatusOK, HTTPMessageBody{Message: ip})
-}
-
-type HTTPMessageBody struct {
-	Message string
-}
-
 func getSettings(ctx echo.Context) error {
 	return ctx.JSON(http.StatusOK, settings.Get())
 }
@@ -534,16 +499,6 @@ func saveSettings(ctx echo.Context) error {
 	logger.Infof("Settings saved: url=%s customIPs=%v networks=%d",
 		newSettings.URL, newSettings.CustomIPs, len(newSettings.NetworkConfig))
 	return ctx.JSON(http.StatusOK, map[string]string{"message": "Settings saved successfully"})
-}
-
-func getProxyCompose(ctx echo.Context) error {
-	data, err := os.ReadFile(proxyComposePath)
-	if err != nil {
-		logger.Errorf("Failed to read proxy compose file: %v", err)
-		return ctx.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to read proxy compose file"})
-	}
-
-	return ctx.Blob(http.StatusOK, "text/yaml", data)
 }
 
 func loadSettings() error {

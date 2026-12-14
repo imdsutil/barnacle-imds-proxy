@@ -20,7 +20,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -55,21 +54,6 @@ func withSettings(t *testing.T, s Settings) {
 	t.Helper()
 	settings.Set(s)
 	t.Cleanup(func() { settings.Set(Settings{}) })
-}
-
-func TestHello(t *testing.T) {
-	e := echo.New()
-	req := httptest.NewRequest(http.MethodGet, "/hello", nil)
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-
-	if err := hello(c); err != nil {
-		t.Fatalf("hello() returned error: %v", err)
-	}
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("want status 200, got %d", rec.Code)
-	}
 }
 
 func TestGetSettings(t *testing.T) {
@@ -694,54 +678,6 @@ func TestIpInNetworkConfigInvalidIP(t *testing.T) {
 	cfg := NetworkConfig{IPv4Subnet: "169.254.169.0/24"}
 	if ipInNetworkConfig("not-an-ip", cfg) {
 		t.Error("want invalid IP to return false")
-	}
-}
-
-func TestGetProxyComposeSuccess(t *testing.T) {
-	dir := t.TempDir()
-	yamlPath := filepath.Join(dir, "compose.yaml")
-	content := []byte("version: '3'\nservices:\n  proxy:\n    image: test\n")
-	if err := os.WriteFile(yamlPath, content, 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	old := proxyComposePath
-	proxyComposePath = yamlPath
-	t.Cleanup(func() { proxyComposePath = old })
-
-	e := echo.New()
-	req := httptest.NewRequest(http.MethodGet, "/proxy-compose", nil)
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-
-	if err := getProxyCompose(c); err != nil {
-		t.Fatalf("getProxyCompose() returned error: %v", err)
-	}
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("want status 200, got %d", rec.Code)
-	}
-	if rec.Body.String() != string(content) {
-		t.Errorf("want yaml content %q, got %q", string(content), rec.Body.String())
-	}
-}
-
-func TestGetProxyComposeMissing(t *testing.T) {
-	old := proxyComposePath
-	proxyComposePath = "/nonexistent/path/compose.yaml"
-	t.Cleanup(func() { proxyComposePath = old })
-
-	e := echo.New()
-	req := httptest.NewRequest(http.MethodGet, "/proxy-compose", nil)
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-
-	if err := getProxyCompose(c); err != nil {
-		t.Fatalf("getProxyCompose() returned error: %v", err)
-	}
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("want status 500, got %d", rec.Code)
 	}
 }
 
