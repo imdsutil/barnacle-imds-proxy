@@ -65,7 +65,7 @@ If Docker Desktop refuses the install, turn off **Settings > Extensions > Allow 
    docker run --label imds-proxy.enabled=true my-app:latest
    ```
 
-4. Done. The extension connects labeled containers to the configured IMDS addresses automatically. The Containers tab shows which containers are active and their network connectivity status.
+4. Done. The extension connects labeled containers to the configured IMDS addresses automatically. The Containers tab shows which containers are active and their network connectivity status. Expand a container to see its recent IMDS requests and responses, with secrets redacted.
 
 ## Common addresses
 

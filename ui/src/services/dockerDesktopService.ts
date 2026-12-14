@@ -21,12 +21,13 @@
 
 import { useMemo } from 'react';
 import { createDockerDesktopClient } from '@docker/extension-api-client';
-import type { ContainersResponse, SettingsResponse } from '../types';
+import type { ContainersResponse, RequestRecord, SettingsResponse } from '../types';
 
 export interface DockerDesktopServiceClient {
   getSettings: () => Promise<SettingsResponse>;
   getContainers: () => Promise<ContainersResponse>;
   getComposeProjectName: () => Promise<{ projectName: string; configFiles: string }>;
+  getContainerRequests: (containerId: string) => Promise<RequestRecord[]>;
 }
 
 export function useDockerDesktopService(ddClient: ReturnType<typeof createDockerDesktopClient> | null): DockerDesktopServiceClient {
@@ -48,6 +49,14 @@ export function useDockerDesktopService(ddClient: ReturnType<typeof createDocker
         throw new Error('Docker Desktop client not available');
       }
       return ddClient.extension.vm?.service?.get('/compose-project-name') as Promise<{ projectName: string; configFiles: string }>;
+    },
+    getContainerRequests: async (containerId: string) => {
+      if (!ddClient) {
+        throw new Error('Docker Desktop client not available');
+      }
+      return ddClient.extension.vm?.service?.get(
+        `/container-requests?containerId=${encodeURIComponent(containerId)}`,
+      ) as Promise<RequestRecord[]>;
     },
   }), [ddClient]);
 }

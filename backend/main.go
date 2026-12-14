@@ -24,6 +24,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -296,7 +297,7 @@ func main() {
 			// Skip logging UI polling requests
 			if c.Request().Method == http.MethodGet {
 				path := c.Path()
-				return path == "/settings" || path == "/containers"
+				return path == "/settings" || path == "/containers" || path == "/container-requests"
 			}
 			return false
 		},
@@ -346,6 +347,7 @@ func main() {
 	router.POST("/settings", saveSettings)
 	router.GET("/containers", getContainers)
 	router.GET("/compose-project-name", getComposeProjectName)
+	router.GET("/container-requests", getContainerRequests)
 
 	logger.Fatal(router.Start(startURL))
 }
@@ -1183,13 +1185,10 @@ func notifyProxyContainerDestroyed(containerID string) {
 	notifyProxy("/container-destroyed", body, "container "+shortID(containerID)+" destruction")
 }
 
-// notifyProxy posts body to path on the proxy's notification socket. It
-// retries with backoff, because the proxy may be starting up.
-func notifyProxy(path string, body []byte, what string) {
-	const maxRetries = 3
-	backoff := 100 * time.Millisecond
+// proxySocketClient talks to the proxy over its notification socket.
+func proxySocketClient() *http.Client {
 	socketPath := proxyNotificationSocketPath
-	client := &http.Client{
+	return &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				var dialer net.Dialer
@@ -1199,6 +1198,26 @@ func notifyProxy(path string, body []byte, what string) {
 		},
 		Timeout: 5 * time.Second,
 	}
+}
+
+// getContainerRequests returns a container's recent IMDS requests. The proxy
+// keeps them, since it sees the traffic; this passes the answer through.
+func getContainerRequests(ctx echo.Context) error {
+	resp, err := proxySocketClient().Get("http://unix/requests?containerId=" + url.QueryEscape(ctx.QueryParam("containerId")))
+	if err != nil {
+		logger.Warnf("Failed to fetch request history from proxy: %v", err)
+		return ctx.JSON(http.StatusBadGateway, map[string]string{"error": "proxy unreachable"})
+	}
+	defer resp.Body.Close()
+	return ctx.Stream(resp.StatusCode, echo.MIMEApplicationJSON, resp.Body)
+}
+
+// notifyProxy posts body to path on the proxy's notification socket. It
+// retries with backoff, because the proxy may be starting up.
+func notifyProxy(path string, body []byte, what string) {
+	const maxRetries = 3
+	backoff := 100 * time.Millisecond
+	client := proxySocketClient()
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		if attempt > 0 {

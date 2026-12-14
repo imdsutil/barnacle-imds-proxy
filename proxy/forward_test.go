@@ -37,7 +37,7 @@ func TestForwardRequestSuccess(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/latest/meta-data/", nil)
 	rec := httptest.NewRecorder()
 
-	if err := forwardRequest(rec, req, &lookupResponse{ContainerID: "abc123", Name: "/app", Labels: map[string]string{}}); err != nil {
+	if err := forwardRequest(rec, req, &lookupResponse{ContainerID: "abc123", Name: "/app", Labels: map[string]string{}}, &requestRecord{}); err != nil {
 		t.Fatalf("forwardRequest() error: %v", err)
 	}
 	if rec.Code != http.StatusOK {
@@ -60,7 +60,7 @@ func TestForwardRequestWithQueryString(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/metadata?v=1&region=us-east-1", nil)
 	rec := httptest.NewRecorder()
 
-	if err := forwardRequest(rec, req, &lookupResponse{ContainerID: "abc123", Name: "/app", Labels: map[string]string{}}); err != nil {
+	if err := forwardRequest(rec, req, &lookupResponse{ContainerID: "abc123", Name: "/app", Labels: map[string]string{}}, &requestRecord{}); err != nil {
 		t.Fatalf("forwardRequest() error: %v", err)
 	}
 	if receivedQuery != "v=1&region=us-east-1" {
@@ -88,7 +88,7 @@ func TestForwardRequestWithLabels(t *testing.T) {
 		Labels:      map[string]string{"env": "test", "imds-proxy.enabled": "true"},
 	}
 
-	if err := forwardRequest(rec, req, containerInfo); err != nil {
+	if err := forwardRequest(rec, req, containerInfo, &requestRecord{}); err != nil {
 		t.Fatalf("forwardRequest() error: %v", err)
 	}
 	if receivedLabels == "" {
@@ -112,7 +112,7 @@ func TestForwardRequestContainerHeaders(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 
-	if err := forwardRequest(rec, req, &lookupResponse{ContainerID: "myid", Name: "/myname", Labels: map[string]string{}}); err != nil {
+	if err := forwardRequest(rec, req, &lookupResponse{ContainerID: "myid", Name: "/myname", Labels: map[string]string{}}, &requestRecord{}); err != nil {
 		t.Fatalf("forwardRequest() error: %v", err)
 	}
 	if gotID != "myid" {
@@ -132,7 +132,7 @@ func TestForwardRequestError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 
-	err := forwardRequest(rec, req, &lookupResponse{ContainerID: "abc", Name: "/app", Labels: map[string]string{}})
+	err := forwardRequest(rec, req, &lookupResponse{ContainerID: "abc", Name: "/app", Labels: map[string]string{}}, &requestRecord{})
 	if err == nil {
 		t.Fatal("want error for unreachable upstream, got nil")
 	}
@@ -225,7 +225,7 @@ func TestForwardRequestLocalhostRewrite(t *testing.T) {
 	// forwardRequest will rewrite localhost→host.docker.internal; if that fails,
 	// we just verify it attempted the rewrite (no panic, error expected since
 	// host.docker.internal may not resolve in CI).
-	_ = forwardRequest(rec, req, &lookupResponse{ContainerID: "abc", Name: "/app", Labels: map[string]string{}})
+	_ = forwardRequest(rec, req, &lookupResponse{ContainerID: "abc", Name: "/app", Labels: map[string]string{}}, &requestRecord{})
 	// No assertion on success - this test exercises the rewrite code path.
 }
 

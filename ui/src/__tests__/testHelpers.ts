@@ -48,6 +48,7 @@ export const createMockService = (
   getSettings: vi.fn().mockResolvedValue({ url: '' }),
   getContainers: vi.fn().mockResolvedValue([]),
   getComposeProjectName: vi.fn().mockResolvedValue({ projectName: 'barnacle', configFiles: '/path/to/docker-compose.yaml' }),
+  getContainerRequests: vi.fn().mockResolvedValue([]),
   ...overrides,
 });
 

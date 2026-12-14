@@ -24,6 +24,9 @@ import (
 )
 
 func TestHandleRequestNoForwardURL(t *testing.T) {
+	ensureClearCache(t)
+	clearHistory(t)
+	withBackendContainer(t)
 	originalURL := getForwardURL()
 	setForwardURL("")
 	t.Cleanup(func() { setForwardURL(originalURL) })
