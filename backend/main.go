@@ -664,6 +664,10 @@ func persistSettings() error {
 	return nil
 }
 
+// eventsRetryDelay is how long to wait before subscribing to Docker events
+// again after the stream ends.
+var eventsRetryDelay = time.Second
+
 func monitorDockerEvents() {
 	ctx := context.Background()
 
@@ -740,7 +744,19 @@ func monitorDockerEvents() {
 			if err != nil && err != io.EOF {
 				logger.Errorf("Error monitoring Docker events: %v", err)
 			}
-			return
+			// The stream has ended. Subscribe again, then rescan, because
+			// events were missed in between.
+			select {
+			case <-shutdownChan:
+				logger.Infof("Shutting down Docker event monitoring")
+				return
+			case <-time.After(eventsRetryDelay):
+			}
+			logger.Infof("Resubscribing to Docker events")
+			eventsChan, errChan = dockerClient.Events(ctx, events.ListOptions{})
+			if err := scanExistingContainers(ctx, dockerClient); err != nil {
+				logger.Errorf("Failed to rescan containers: %v", err)
+			}
 		}
 	}
 }
