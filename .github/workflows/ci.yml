@@ -28,7 +28,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: "1.25"
+          go-version: "1.26"
+          check-latest: true
           # There is no go.sum at the repo root, so the cache has to be pointed
           # at the one module that has external dependencies. Without this,
           # setup-go finds nothing to key on and caches neither the module
@@ -127,7 +128,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: "1.25"
+          go-version: "1.26"
+          check-latest: true
           cache-dependency-path: backend/go.sum
 
       # Rotates weekly so a cached binary cannot go stale enough to miss new
@@ -156,11 +158,13 @@ jobs:
       - name: Run govulncheck (backend)
         run: |
           # GO-2026-4887, GO-2026-4883: docker/docker AuthZ plugin vulns, Fixed in: N/A
+          # GO-2026-7067: docker/docker Swarm overlay frame injection, Fixed in: N/A
+          # All are daemon-side; the backend only uses the Docker client.
           # Tracked in https://github.com/imdsutil/barnacle-imds-proxy/issues/44
           # Dependabot (gomod/backend) will open a PR when Docker ships a fix - remove these then
           output=$(govulncheck -C backend ./... 2>&1) || true
           echo "$output"
-          unsuppressed=$(echo "$output" | grep -oE "GO-[0-9]+-[0-9]+" | sort -u | grep -vE "^(GO-2026-4887|GO-2026-4883)$") || true
+          unsuppressed=$(echo "$output" | grep -oE "GO-[0-9]+-[0-9]+" | sort -u | grep -vE "^(GO-2026-4887|GO-2026-4883|GO-2026-7067)$") || true
           if [ -n "$unsuppressed" ]; then
             echo "Unsuppressed vulnerabilities: $unsuppressed"
             exit 1
@@ -170,7 +174,7 @@ jobs:
         run: |
           output=$(govulncheck -C proxy ./... 2>&1) || true
           echo "$output"
-          unsuppressed=$(echo "$output" | grep -oE "GO-[0-9]+-[0-9]+" | sort -u | grep -vE "^(GO-2026-4887|GO-2026-4883)$") || true
+          unsuppressed=$(echo "$output" | grep -oE "GO-[0-9]+-[0-9]+" | sort -u | grep -vE "^(GO-2026-4887|GO-2026-4883|GO-2026-7067)$") || true
           if [ -n "$unsuppressed" ]; then
             echo "Unsuppressed vulnerabilities: $unsuppressed"
             exit 1
