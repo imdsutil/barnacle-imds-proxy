@@ -228,3 +228,12 @@ func TestForwardRequestLocalhostRewrite(t *testing.T) {
 	_ = forwardRequest(rec, req, &lookupResponse{ContainerID: "abc", Name: "/app", Labels: map[string]string{}})
 	// No assertion on success - this test exercises the rewrite code path.
 }
+
+// The server must not cut off a response while the forward client is still
+// allowed to wait for the credential server.
+func TestProxyServerWriteTimeoutCoversForwardTimeout(t *testing.T) {
+	srv := newProxyServer()
+	if srv.WriteTimeout <= forwardTimeout {
+		t.Errorf("want WriteTimeout > forwardTimeout (%v), got %v", forwardTimeout, srv.WriteTimeout)
+	}
+}

@@ -42,6 +42,10 @@ const readTimeout = 5 * time.Second
 
 const writeTimeout = 5 * time.Second
 
+// forwardTimeout limits a call to the credential server. Servers that run a
+// cloud CLI, like the recipes in docs/recipes.md, can take several seconds.
+const forwardTimeout = 30 * time.Second
+
 const cacheTTL = 60 * time.Second
 
 // negativeCacheTTL is deliberately short. A lookup can miss simply because the
@@ -103,20 +107,25 @@ func main() {
 	// Start notification listener for config updates from backend
 	go startNotificationListener()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", handleRequest)
-
-	server := &http.Server{
-		Addr:              ":80",
-		Handler:           mux,
-		ReadHeaderTimeout: readTimeout,
-		ReadTimeout:       readTimeout,
-		WriteTimeout:      writeTimeout,
-	}
+	server := newProxyServer()
 
 	log.Printf("IMDS proxy listening on %s", server.Addr)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("HTTP server error: %v", err)
+	}
+}
+
+func newProxyServer() *http.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", handleRequest)
+
+	return &http.Server{
+		Addr:              ":80",
+		Handler:           mux,
+		ReadHeaderTimeout: readTimeout,
+		ReadTimeout:       readTimeout,
+		// Leave room for the full forward call plus writing its response.
+		WriteTimeout: forwardTimeout + writeTimeout,
 	}
 }
 
@@ -193,7 +202,7 @@ func forwardRequest(w http.ResponseWriter, originalReq *http.Request, containerI
 
 	// Forward the request
 	client := &http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: forwardTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse // Don't follow redirects
 		},
