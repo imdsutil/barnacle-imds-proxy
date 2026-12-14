@@ -332,6 +332,7 @@ export function App() {
               onCopyToClipboard={copyToClipboard}
               proxyUnreachable={proxyUnreachable}
               onProxyHelp={() => setProxyHelpOpen(true)}
+              loadRequests={service.getContainerRequests}
             />
           </ErrorBoundary>
         </Box>

@@ -134,14 +134,6 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	sourceIP := extractSourceIP(r)
 	log.Printf("Received %s %s from %s", r.Method, r.URL.Path, sourceIP)
 
-	// Check if forward URL is configured
-	if getForwardURL() == "" {
-		log.Printf("No forward URL configured")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte("forward URL not configured"))
-		return
-	}
-
 	// Lookup container by IP
 	containerInfo, err := lookupContainerByIP(r.Context(), sourceIP)
 	if err != nil {
@@ -160,16 +152,35 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("Container lookup for %s: id=%s name=%s labels=%v", sourceIP, containerInfo.ContainerID, containerInfo.Name, containerInfo.Labels)
 
+	// Checked after the lookup so the failure shows in the container's history.
+	rec := requestRecord{Time: now(), Method: r.Method, Path: r.URL.RequestURI()}
+	defer func() {
+		rec.DurationMs = now().Sub(rec.Time).Milliseconds()
+		recordRequest(containerInfo.ContainerID, rec)
+	}()
+
+	if getForwardURL() == "" {
+		log.Printf("No forward URL configured")
+		rec.Status, rec.Error = http.StatusServiceUnavailable, "forward URL not configured"
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("forward URL not configured"))
+		return
+	}
+
 	// Forward request to configured URL with container info headers
-	if err := forwardRequest(w, r, containerInfo); err != nil {
+	if err := forwardRequest(w, r, containerInfo, &rec); err != nil {
 		log.Printf("Failed to forward request: %v", err)
-		w.WriteHeader(http.StatusBadGateway)
-		_, _ = w.Write([]byte("forward failed"))
+		rec.Error = err.Error()
+		if rec.Status == 0 { // nothing sent to the container yet
+			rec.Status = http.StatusBadGateway
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("forward failed"))
+		}
 		return
 	}
 }
 
-func forwardRequest(w http.ResponseWriter, originalReq *http.Request, containerInfo *lookupResponse) error {
+func forwardRequest(w http.ResponseWriter, originalReq *http.Request, containerInfo *lookupResponse, rec *requestRecord) error {
 	targetURL := buildTargetURL(getForwardURL(), originalReq)
 
 	// Create new request
@@ -203,6 +214,8 @@ func forwardRequest(w http.ResponseWriter, originalReq *http.Request, containerI
 		},
 	}
 
+	rec.RequestHeaders = redactHeaders(req.Header)
+
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -214,9 +227,13 @@ func forwardRequest(w http.ResponseWriter, originalReq *http.Request, containerI
 
 	// Copy response status
 	w.WriteHeader(resp.StatusCode)
+	rec.Status = resp.StatusCode
+	rec.ResponseHeaders = redactHeaders(resp.Header)
 
-	// Copy response body
-	_, err = io.Copy(w, resp.Body)
+	// Copy response body, keeping the start of it for the history
+	body := &cappedBuffer{max: maxRecordedBody}
+	_, err = io.Copy(w, io.TeeReader(resp.Body, body))
+	rec.ResponseBody = redactBody(originalReq.URL.Path, body.Bytes(), body.truncated)
 	return err
 }
 
@@ -411,6 +428,7 @@ func startNotificationListener() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/config-updated", handleConfigUpdate)
 	mux.HandleFunc("/container-destroyed", handleContainerDestroyed)
+	mux.HandleFunc("/requests", handleRequests)
 
 	server := &http.Server{
 		Handler:           mux,

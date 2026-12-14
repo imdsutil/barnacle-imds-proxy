@@ -19,10 +19,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/labstack/echo/v4"
 )
 
 func startTestUnixServer(t *testing.T, socketPath string, handler http.Handler) {
@@ -139,4 +143,46 @@ func TestNotifyProxyContainerDestroyedNonOK(t *testing.T) {
 
 	// Should exhaust retries against the non-200 server and return without hanging.
 	notifyProxyContainerDestroyed("some-container")
+}
+
+func TestGetContainerRequestsPassesThroughProxyHistory(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "notify.sock")
+	var gotID string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/requests", func(w http.ResponseWriter, r *http.Request) {
+		gotID = r.URL.Query().Get("containerId")
+		_, _ = w.Write([]byte(`[{"method":"GET","path":"/latest/meta-data/","status":200}]`))
+	})
+	startTestUnixServer(t, socketPath, mux)
+	withProxyNotificationSocket(t, socketPath)
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/container-requests?containerId=abc%26x", nil)
+	rec := httptest.NewRecorder()
+	if err := getContainerRequests(e.NewContext(req, rec)); err != nil {
+		t.Fatalf("getContainerRequests() returned error: %v", err)
+	}
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("want 200, got %d", rec.Code)
+	}
+	if gotID != "abc&x" {
+		t.Errorf("want containerId passed through escaped, proxy got %q", gotID)
+	}
+	if !strings.Contains(rec.Body.String(), `"path":"/latest/meta-data/"`) {
+		t.Errorf("want proxy body passed through, got %s", rec.Body.String())
+	}
+}
+
+func TestGetContainerRequestsProxyDown(t *testing.T) {
+	withProxyNotificationSocket(t, filepath.Join(t.TempDir(), "missing.sock"))
+
+	e := echo.New()
+	rec := httptest.NewRecorder()
+	if err := getContainerRequests(e.NewContext(httptest.NewRequest(http.MethodGet, "/container-requests?containerId=x", nil), rec)); err != nil {
+		t.Fatalf("getContainerRequests() returned error: %v", err)
+	}
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("want 502 when the proxy is down, got %d", rec.Code)
+	}
 }

@@ -38,7 +38,8 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
-import { DisplayContainer } from '../types';
+import { DisplayContainer, RequestRecord } from '../types';
+import { RequestLog } from './RequestLog';
 import { CONTAINER_ID_DISPLAY_LENGTH } from '../constants';
 import { cleanContainerName } from '../utils/containerUtils';
 
@@ -48,6 +49,7 @@ interface ContainersTableProps {
   onCopyToClipboard: (text: string, label: string) => void;
   proxyUnreachable?: boolean;
   onProxyHelp?: () => void;
+  loadRequests?: (containerId: string) => Promise<RequestRecord[]>;
 }
 
 export function ContainersTable({
@@ -56,6 +58,7 @@ export function ContainersTable({
   onCopyToClipboard,
   proxyUnreachable,
   onProxyHelp,
+  loadRequests,
 }: ContainersTableProps) {
   const [expandedContainer, setExpandedContainer] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<'name' | 'id'>('name');
@@ -327,6 +330,7 @@ export function ContainersTable({
                               ))}
                             </Stack>
                           )}
+                          {loadRequests && <RequestLog containerId={container.containerId} load={loadRequests} />}
                         </Box>
                       </Collapse>
                     </TableCell>

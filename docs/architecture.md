@@ -41,6 +41,7 @@ The proxy binds to the IMDS link-local addresses inside the VM and listens for H
    - `X-Container-Name` - container name
    - `X-Container-Labels` - all container labels as one JSON object, for example `{"imds-proxy.enabled":"true"}`
 4. Streams the response back to the container
+5. Records the request in memory: the last 50 per container, with secret fields and tokens redacted. The UI reads these through the controller. They are lost when the proxy restarts.
 
 If the configured URL uses `localhost` or `127.0.0.1`, the proxy rewrites it to `host.docker.internal` before forwarding. This rewrite is necessary because inside the VM, these addresses refer to the VM itself, not the host machine.
 

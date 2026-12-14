@@ -14,7 +14,7 @@
 
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ContainersTable } from '../components/ContainersTable';
 import { createMockContainer, createMockContainers } from './testHelpers';
 
@@ -269,5 +269,48 @@ describe('ContainersTable', () => {
     fireEvent.keyDown(rows[1], { key: 'Enter' });
 
     expect(screen.getByText('Labels')).toBeDefined();
+  });
+
+  it('expanding a row shows its recent IMDS requests, newest first', async () => {
+    const loadRequests = vi.fn().mockResolvedValue([
+      {
+        time: '2026-12-14T12:04:32Z', method: 'GET', path: '/latest/meta-data/iam/security-credentials/dev',
+        status: 200, durationMs: 812, responseBody: '{"AccessKeyId":"AKIA","SecretAccessKey":"[redacted]"}',
+        requestHeaders: { 'X-Container-Id': ['abc'] },
+      },
+      { time: '2026-12-14T12:03:10Z', method: 'GET', path: '/latest/meta-data/', status: 502, durationMs: 3, error: 'connection refused' },
+    ]);
+    render(
+      <ContainersTable
+        containers={[mockContainers[0]]}
+        isLoading={false}
+        onCopyToClipboard={vi.fn()}
+        loadRequests={loadRequests}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand labels' }));
+
+    await waitFor(() => expect(screen.getByText('/latest/meta-data/iam/security-credentials/dev')).toBeDefined());
+    expect(loadRequests).toHaveBeenCalledWith(mockContainers[0].containerId);
+    expect(screen.getByText('connection refused')).toBeDefined();
+    expect(screen.getByText(/"SecretAccessKey":"\[redacted\]"/)).toBeDefined();
+    const paths = screen.getAllByText(/^\/latest\/meta-data\//).map((el) => el.textContent);
+    expect(paths[0]).toBe('/latest/meta-data/iam/security-credentials/dev');
+  });
+
+  it('shows a message when a container has made no IMDS requests', async () => {
+    render(
+      <ContainersTable
+        containers={[mockContainers[0]]}
+        isLoading={false}
+        onCopyToClipboard={vi.fn()}
+        loadRequests={vi.fn().mockResolvedValue([])}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand labels' }));
+
+    await waitFor(() => expect(screen.getByText('No IMDS requests yet')).toBeDefined());
   });
 });

@@ -102,3 +102,19 @@ export const isContainersResponse = (value: unknown): value is ContainersRespons
   const v = value as Record<string, unknown>;
   return Array.isArray(v.containers) && typeof v.proxyStatus === 'string';
 };
+
+/**
+ * One IMDS request the proxy handled for a container. Secrets are redacted by
+ * the proxy before it stores the record.
+ */
+export interface RequestRecord {
+  time: string;
+  method: string;
+  path: string;
+  status: number;
+  durationMs: number;
+  error?: string;
+  requestHeaders?: Record<string, string[]>;
+  responseHeaders?: Record<string, string[]>;
+  responseBody?: string;
+}

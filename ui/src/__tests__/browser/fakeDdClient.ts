@@ -76,6 +76,7 @@ export function createFakeDdClient(initial: Partial<FakeState> = {}): FakeDdClie
               return value;
             }
             if (path === "/compose-project-name") return { projectName: "", configFiles: "" };
+            if (path.startsWith("/container-requests?")) return [];
             throw new Error(`fake: unexpected GET ${path}`);
           },
           async post(path: string, body: unknown) {
