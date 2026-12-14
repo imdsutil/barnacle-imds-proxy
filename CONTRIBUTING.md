@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Go 1.24+
+- Go 1.26+
 - Node.js 24+ and pnpm
 - Docker Desktop (with extensions enabled)
 - Make
