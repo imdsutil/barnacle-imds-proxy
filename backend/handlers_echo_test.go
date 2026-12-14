@@ -23,7 +23,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/network"
@@ -172,6 +174,69 @@ func TestSaveSettingsRejectsUnservableIPs(t *testing.T) {
 				t.Errorf("want settings unchanged, got url %q", got.URL)
 			}
 		})
+	}
+}
+
+// Two quick saves start two reconciles. However they interleave, the networks
+// must end up matching the newest settings.
+func TestSaveSettingsLastReconcileUsesNewestSettings(t *testing.T) {
+	withTempSettingsPath(t)
+	withSettings(t, Settings{})
+	withNoOpNotify(t)
+
+	var mu sync.Mutex
+	var got [][]NetworkConfig
+	calls := 0
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{}, 2)
+	reconcileNetworksFn = func(_ context.Context, _ DockerClient, desired []NetworkConfig) error {
+		mu.Lock()
+		calls++
+		first := calls == 1
+		mu.Unlock()
+		if first {
+			close(entered)
+			<-release
+		}
+		mu.Lock()
+		got = append(got, desired)
+		mu.Unlock()
+		done <- struct{}{}
+		return nil
+	}
+
+	save := func(ip string) {
+		e := echo.New()
+		body := strings.NewReader(`{"url":"http://localhost:8080","customIPs":["` + ip + `"]}`)
+		req := httptest.NewRequest(http.MethodPost, "/settings", body)
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		if err := saveSettings(e.NewContext(req, rec)); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("save %s: err=%v status=%d", ip, err, rec.Code)
+		}
+	}
+
+	save("169.254.169.254")
+	<-entered
+	save("100.100.100.200")
+	// Give the second reconcile time to finish first, if nothing stops it.
+	pending := 2
+	select {
+	case <-done:
+		pending--
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	for ; pending > 0; pending-- {
+		<-done
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	last := got[len(got)-1]
+	if len(last) != 1 || last[0].ProxyIPv4 != "100.100.100.200" {
+		t.Errorf("want last reconcile for 100.100.100.200, got %+v", last)
 	}
 }
 

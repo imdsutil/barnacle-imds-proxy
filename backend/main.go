@@ -211,6 +211,8 @@ var (
 	managedNetworks      []string
 	managedNetworksMutex sync.RWMutex
 
+	reconcileMu sync.Mutex
+
 	dockerClient DockerClient
 	shutdownChan = make(chan struct{})
 )
@@ -515,9 +517,13 @@ func saveSettings(ctx echo.Context) error {
 	reconcileFn := reconcileNetworksFn
 	dc := dockerClient // capture to avoid race with test cleanup
 	go func() {
+		// One reconcile at a time, each from the newest settings, so a slow
+		// earlier save cannot finish last and undo a later one.
+		reconcileMu.Lock()
+		defer reconcileMu.Unlock()
 		rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := reconcileFn(rctx, dc, newSettings.NetworkConfig); err != nil {
+		if err := reconcileFn(rctx, dc, settings.Get().NetworkConfig); err != nil {
 			logger.Errorf("Failed to reconcile networks after settings save: %v", err)
 		}
 	}()
