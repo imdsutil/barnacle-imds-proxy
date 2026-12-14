@@ -1156,59 +1156,30 @@ func getComposeProjectName(ctx echo.Context) error {
 }
 
 func notifyProxyConfigUpdate() {
-	maxRetries := 3
-	backoff := 100 * time.Millisecond
-	socketPath := proxyNotificationSocketPath
-
-	for attempt := 0; attempt < maxRetries; attempt++ {
-		if attempt > 0 {
-			time.Sleep(backoff)
-			backoff *= 2
-		}
-
-		client := &http.Client{
-			Transport: &http.Transport{
-				DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-					return net.Dial("unix", socketPath)
-				},
-			},
-			Timeout: 5 * time.Second,
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/config-updated", nil)
-		if err != nil {
-			cancel()
-			logger.Errorf("Failed to create proxy notification request: %v", err)
-			return
-		}
-
-		resp, err := client.Do(req)
-		cancel()
-
-		if err != nil {
-			logger.Warnf("Attempt %d/%d: Failed to notify proxy of config update: %v", attempt+1, maxRetries, err)
-			continue
-		}
-		resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			logger.Warnf("Attempt %d/%d: Proxy notification returned status %d", attempt+1, maxRetries, resp.StatusCode)
-			continue
-		}
-
-		logger.Infof("Proxy notified of configuration update")
-		return
-	}
-
-	logger.Errorf("Failed to notify proxy of config update after %d attempts", maxRetries)
+	notifyProxy("/config-updated", nil, "config update")
 }
 
 func notifyProxyContainerDestroyed(containerID string) {
-	maxRetries := 3
+	body, _ := json.Marshal(map[string]string{"containerId": containerID})
+	notifyProxy("/container-destroyed", body, "container "+shortID(containerID)+" destruction")
+}
+
+// notifyProxy posts body to path on the proxy's notification socket. It
+// retries with backoff, because the proxy may be starting up.
+func notifyProxy(path string, body []byte, what string) {
+	const maxRetries = 3
 	backoff := 100 * time.Millisecond
 	socketPath := proxyNotificationSocketPath
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var dialer net.Dialer
+				return dialer.DialContext(ctx, "unix", socketPath)
+			},
+			DisableKeepAlives: true,
+		},
+		Timeout: 5 * time.Second,
+	}
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		if attempt > 0 {
@@ -1216,50 +1187,21 @@ func notifyProxyContainerDestroyed(containerID string) {
 			backoff *= 2
 		}
 
-		client := &http.Client{
-			Transport: &http.Transport{
-				DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-					return net.Dial("unix", socketPath)
-				},
-			},
-			Timeout: 5 * time.Second,
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-
-		payload := map[string]string{"containerId": containerID}
-		body, err := json.Marshal(payload)
+		resp, err := client.Post("http://unix"+path, "application/json", bytes.NewReader(body))
 		if err != nil {
-			cancel()
-			logger.Errorf("Failed to marshal container destroyed payload: %v", err)
-			return
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/container-destroyed", bytes.NewReader(body))
-		if err != nil {
-			cancel()
-			logger.Errorf("Failed to create proxy container destroyed notification request: %v", err)
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-
-		resp, err := client.Do(req)
-		cancel()
-
-		if err != nil {
-			logger.Warnf("Attempt %d/%d: Failed to notify proxy of container destruction: %v", attempt+1, maxRetries, err)
+			logger.Warnf("Attempt %d/%d: Failed to notify proxy of %s: %v", attempt+1, maxRetries, what, err)
 			continue
 		}
 		resp.Body.Close()
 
 		if resp.StatusCode != http.StatusOK {
-			logger.Warnf("Attempt %d/%d: Proxy container destroyed notification returned status %d", attempt+1, maxRetries, resp.StatusCode)
+			logger.Warnf("Attempt %d/%d: Proxy notification of %s returned status %d", attempt+1, maxRetries, what, resp.StatusCode)
 			continue
 		}
 
-		logger.Infof("Proxy notified of container %s destruction", shortID(containerID))
+		logger.Infof("Proxy notified of %s", what)
 		return
 	}
 
-	logger.Errorf("Failed to notify proxy of container %s destruction after %d attempts", shortID(containerID), maxRetries)
+	logger.Errorf("Failed to notify proxy of %s after %d attempts", what, maxRetries)
 }
