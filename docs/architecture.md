@@ -20,13 +20,15 @@ Your IMDS server runs wherever you want, typically on the host at `localhost`.
 
 ## Controller
 
-The controller uses the Docker socket to watch for container lifecycle events. When a container starts with the `imds-proxy.enabled=true` label, the controller:
+The controller uses the Docker socket to watch for container lifecycle events. When a container with the `imds-proxy.enabled=true` label is created, the controller connects it to the IMDS bridge networks. The container is not running yet, so the IMDS addresses are usually routable by the time its process starts.
+
+If a labeled container starts before the controller connects it, for example because it was created while the controller was down, the controller:
 
 1. Pauses the container
 2. Connects it to the IMDS bridge networks
 3. Unpauses it
 
-Pausing before connecting ensures the IMDS addresses are routable by the time the container's process starts. Without that order, a process that queries the IMDS endpoint at startup could get a connection refused before the network is ready.
+The pause stops the container's process from querying IMDS before the networks are connected. Labeled containers that are already running when the controller starts are connected without a pause.
 
 The controller also handles container destroy events, and removes the container from its internal tracking. A container that has stopped but not been removed stays tracked, so it keeps its row in the Containers tab. Its address shows as disconnected, because Docker drops the container's IP while keeping the network attached.
 
