@@ -324,6 +324,45 @@ func TestReconcileNetworksRemovesOnSubnetChange(t *testing.T) {
 	}
 }
 
+// Docker gives an IPv6-only network an IPv4 subnet of its own. That extra
+// subnet must not make reconcile remove and recreate the network.
+func TestReconcileNetworksKeepsIPv6NetworkWithAutoIPv4Subnet(t *testing.T) {
+	managedNetworksMutex.Lock()
+	managedNetworks = nil
+	managedNetworksMutex.Unlock()
+	t.Cleanup(func() {
+		managedNetworksMutex.Lock()
+		managedNetworks = nil
+		managedNetworksMutex.Unlock()
+	})
+
+	cli := &fakeDockerClient{
+		networkList: []network.Summary{
+			{
+				ID:     "net-v6",
+				Name:   ".imds-fd00-ec2--",
+				Labels: map[string]string{imdsManagedLabel: "true"},
+				IPAM: network.IPAM{
+					Config: []network.IPAMConfig{
+						{Subnet: "fd00:ec2::/64"},
+						{Subnet: "10.231.3.0/24"},
+					},
+				},
+			},
+		},
+	}
+	desired := []NetworkConfig{
+		{Name: ".imds-fd00-ec2--", IPv6Subnet: "fd00:ec2::/64", ProxyIPv6: "fd00:ec2::254"},
+	}
+
+	if err := reconcileNetworks(context.Background(), cli, desired); err != nil {
+		t.Fatalf("reconcileNetworks() error: %v", err)
+	}
+	if len(cli.networkRemoveCalls) != 0 || len(cli.networkCreateCalls) != 0 {
+		t.Errorf("want network kept, got removes=%v creates=%v", cli.networkRemoveCalls, cli.networkCreateCalls)
+	}
+}
+
 func TestReconcileNetworksListError(t *testing.T) {
 	cli := &fakeDockerClient{networkListErr: errors.New("docker unavailable")}
 	if err := reconcileNetworks(context.Background(), cli, nil); err == nil {

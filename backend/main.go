@@ -1096,27 +1096,16 @@ func reconcileNetworks(ctx context.Context, cli DockerClient, desired []NetworkC
 	return nil
 }
 
-// networkSubnetsMatch reports whether an existing managed network's IPAM
-// subnets exactly match the desired NetworkConfig (set-equal on subnet CIDR).
+// networkSubnetsMatch reports whether an existing managed network has every
+// subnet the desired NetworkConfig asks for. Extra subnets are ignored, because
+// Docker adds an IPv4 subnet of its own to an IPv6-only network.
 func networkSubnetsMatch(existing network.Summary, desired NetworkConfig) bool {
-	want := map[string]bool{}
-	if desired.IPv4Subnet != "" {
-		want[desired.IPv4Subnet] = true
-	}
-	if desired.IPv6Subnet != "" {
-		want[desired.IPv6Subnet] = true
-	}
 	have := map[string]bool{}
 	for _, c := range existing.IPAM.Config {
-		if c.Subnet != "" {
-			have[c.Subnet] = true
-		}
+		have[c.Subnet] = true
 	}
-	if len(want) != len(have) {
-		return false
-	}
-	for s := range want {
-		if !have[s] {
+	for _, want := range []string{desired.IPv4Subnet, desired.IPv6Subnet} {
+		if want != "" && !have[want] {
 			return false
 		}
 	}
