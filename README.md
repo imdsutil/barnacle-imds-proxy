@@ -33,7 +33,7 @@ Barnacle is a Docker Desktop extension. For the IMDS server, use a purpose-built
 Barnacle is not in the Docker Desktop Extensions Marketplace. Install it from a terminal:
 
 ```bash
-docker extension install imdsutil/barnacle-imds-proxy:0.8.1 # x-release-please-version
+docker extension install imdsutil/barnacle-imds-proxy:1.0.0 # x-release-please-version
 ```
 
 If Docker Desktop refuses the install, turn off **Settings > Extensions > Allow only extensions distributed through the Docker Marketplace**, then run the command again.
