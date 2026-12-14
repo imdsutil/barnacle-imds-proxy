@@ -488,7 +488,19 @@ func saveSettings(ctx echo.Context) error {
 		return ctx.JSON(http.StatusBadRequest, map[string]string{"error": "url is required"})
 	}
 
+	for _, ip := range newSettings.CustomIPs {
+		if net.ParseIP(strings.TrimSpace(ip)) == nil {
+			return ctx.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("%q is not an IP address", ip)})
+		}
+	}
+
 	newSettings.NetworkConfig = computeNetworkConfig(newSettings.CustomIPs)
+
+	// The proxy holds one address per network, so a second address in the
+	// same subnet would never be served.
+	if len(newSettings.NetworkConfig) != len(newSettings.CustomIPs) {
+		return ctx.JSON(http.StatusBadRequest, map[string]string{"error": "only one address per /24 (IPv4) or /64 (IPv6) subnet is supported"})
+	}
 
 	settings.Set(newSettings)
 

@@ -139,6 +139,42 @@ func TestSaveSettingsEmptyURL(t *testing.T) {
 	}
 }
 
+// The proxy holds one address per subnet, so a second address in the same
+// subnet would never be served. Reject it, and anything that is not an IP.
+func TestSaveSettingsRejectsUnservableIPs(t *testing.T) {
+	tests := []struct {
+		name string
+		ips  string
+	}{
+		{"not an ip", `["300.1.1.1"]`},
+		{"same ipv4 /24", `["169.254.169.254","169.254.169.10"]`},
+		{"same ipv6 /64", `["fd00:ec2::254","fd00:ec2::23"]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withTempSettingsPath(t)
+			withSettings(t, Settings{URL: "http://old.example.com"})
+			withNoOpNotify(t)
+
+			e := echo.New()
+			body := strings.NewReader(`{"url":"http://localhost:8080","customIPs":` + tt.ips + `}`)
+			req := httptest.NewRequest(http.MethodPost, "/settings", body)
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+
+			if err := saveSettings(e.NewContext(req, rec)); err != nil {
+				t.Fatalf("saveSettings() returned error: %v", err)
+			}
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("want status 400, got %d", rec.Code)
+			}
+			if got := settings.Get(); got.URL != "http://old.example.com" {
+				t.Errorf("want settings unchanged, got url %q", got.URL)
+			}
+		})
+	}
+}
+
 func TestSaveSettingsInvalidJSON(t *testing.T) {
 	withTempSettingsPath(t)
 
