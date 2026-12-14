@@ -1,6 +1,6 @@
 # Recipes
 
-Minimal credential servers you can run locally alongside the extension. Each listens on a port, receives forwarded IMDS requests from the extension, reads container labels from the `x-container-labels` header, and responds in the format the cloud SDK expects.
+Minimal IMDS servers you can run locally alongside the extension. Each listens on a port, receives forwarded IMDS requests from the extension, reads container labels from the `x-container-labels` header, and responds in the format the cloud SDK expects.
 
 Point the extension at `http://localhost:<port>` in the Settings tab.
 
@@ -697,4 +697,4 @@ One server handles both AWS and Azure. It routes by the `CLOUD_PROVIDER` contain
 
 ## Going further
 
-These recipes handle the most common paths. A production-grade credential server handles the full path surface - instance identity, token endpoints, IMDSv2, and more - with proper routing, caching, and error handling. The [imds-server](https://github.com/imdsutil/imds-server) project is built for exactly this.
+These recipes handle the most common paths. A full IMDS server answers the other paths too, such as instance identity, and adds routing, caching and error handling. [imds-server](https://github.com/imdsutil/imds-server) is one.

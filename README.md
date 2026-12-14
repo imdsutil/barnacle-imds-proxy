@@ -2,13 +2,13 @@
 
 # Barnacle IMDS Proxy
 
-In the cloud, your app gets its credentials from the machine it runs on. The AWS, GCP or Azure SDK asks the instance metadata service at `169.254.169.254` and the platform answers, so your code, image and config hold no keys.
+In the cloud, your app learns about its environment from the machine it runs on. The AWS, GCP or Azure SDK asks the instance metadata service at `169.254.169.254` for credentials, and for facts like the region, project ID and instance ID. The platform answers, so your code, image and config hold no keys and no per-environment settings.
 
-On your development machine, nothing answers that address, and the same container can't find credentials. So you work around it: keys in environment variables, `~/.aws` mounted into the container, or a "local mode" in your code. Each of these makes local runs differ from the cloud, and the first two put keys where they shouldn't be.
+On your development machine, nothing answers that address, and the same container can't find its credentials or its region. So you work around it: keys and settings in environment variables, `~/.aws` mounted into the container, or a "local mode" in your code. Each of these makes local runs differ from the cloud, and the first two put keys where they shouldn't be.
 
-With Barnacle, the container runs locally the same way it does in the cloud. Its SDK asks `169.254.169.254` as usual, and a credential server on your machine answers. A label on each container can give it its own identity, so you don't change code or store keys.
+With Barnacle, the container runs locally the same way it does in the cloud. Its SDK asks `169.254.169.254` as usual, and an IMDS server on your machine answers. A label on each container can give it its own identity and settings, so you don't change code or store keys.
 
-Barnacle is a Docker Desktop extension. For the credential server, use a purpose-built IMDS server like [imds-server](https://github.com/imdsutil/imds-server), run a provider-specific one like [gce_metadata_server](https://github.com/salrashid123/gce_metadata_server) for GCP, or copy a minimal script from [docs/recipes.md](docs/recipes.md).
+Barnacle is a Docker Desktop extension. For the IMDS server, use a purpose-built one like [imds-server](https://github.com/imdsutil/imds-server), run a provider-specific one like [gce_metadata_server](https://github.com/salrashid123/gce_metadata_server) for GCP, or copy a minimal script from [docs/recipes.md](docs/recipes.md).
 
 ## How it compares
 
@@ -18,7 +18,7 @@ Barnacle is a Docker Desktop extension. For the credential server, use a purpose
 | Credential files mounted (`~/.aws`) | None | No, a mount path, not key material | Yes, via `AWS_PROFILE` (or similar), but often breaks SSO and `credentials_process` unless the token cache and helper binaries are present in the container | AWS only without extra tooling |
 | aws-vault | None | No | One identity per `exec` invocation, so services in one Compose file share it | AWS only |
 | LocalStack[^1] | Yes, your code must target a different endpoint | No | No | AWS only |
-| **Barnacle + credential server** | **None** | **No** | **Yes, via container labels** | **Yes, the credential server routes by label**[^2] |
+| **Barnacle + IMDS server** | **None** | **No** | **Yes, via container labels** | **Yes, the IMDS server routes by label**[^2] |
 
 [^1]: LocalStack solves a different problem. It mocks AWS services locally so you can test without calling real APIs. It doesn't provide real credentials and requires your code to target a different endpoint. The others are credential solutions with different tradeoffs.
 
@@ -40,7 +40,7 @@ If Docker Desktop refuses the install, turn off **Settings > Extensions > Allow 
 
 ## Quick start
 
-1. Start a credential server: an HTTP server on your machine that answers IMDS requests with credentials. Copy a script from [docs/recipes.md](docs/recipes.md), or run a purpose-built one like [imds-server](https://github.com/imdsutil/imds-server).
+1. Start an IMDS server: an HTTP server on your machine that answers IMDS requests with credentials and other metadata. Copy a script from [docs/recipes.md](docs/recipes.md), or run a purpose-built one like [imds-server](https://github.com/imdsutil/imds-server).
 
    The recipe scripts listen on port 8080, so your server URL is `http://localhost:8080`.
 
@@ -107,7 +107,7 @@ See [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## Related projects
 
-These solve the same problem a different way. They identify the calling container by the request's source IP instead of forwarding to a server you run. That makes them alternatives to Barnacle, not credential servers you can pair with it. All are AWS only.
+These solve the same problem a different way. They identify the calling container by the request's source IP instead of forwarding to a server you run. That makes them alternatives to Barnacle, not IMDS servers you can pair with it. All are AWS only.
 
 - [go-metadataproxy](https://github.com/jippi/go-metadataproxy)
 - [docker-ec2-metadata](https://github.com/compwright/docker-ec2-metadata)
