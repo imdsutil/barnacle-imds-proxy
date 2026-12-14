@@ -42,6 +42,7 @@ type fakeDockerClient struct {
 	closeCalls              int
 	containerList           []container.Summary
 	containerListErr        error
+	containerListOpts       []container.ListOptions
 	networkList             []network.Summary
 	networkListErr          error
 	networkCreateErr        error
@@ -63,7 +64,8 @@ func (f *fakeDockerClient) ContainerInspect(_ context.Context, _ string) (contai
 	return f.inspectSequence[index], nil
 }
 
-func (f *fakeDockerClient) ContainerList(_ context.Context, _ container.ListOptions) ([]container.Summary, error) {
+func (f *fakeDockerClient) ContainerList(_ context.Context, opts container.ListOptions) ([]container.Summary, error) {
+	f.containerListOpts = append(f.containerListOpts, opts)
 	return f.containerList, f.containerListErr
 }
 
@@ -1110,6 +1112,22 @@ func TestScanExistingContainersUnlabeledContainer(t *testing.T) {
 	tracker.mu.RUnlock()
 	if n != 0 {
 		t.Errorf("want 0 tracked containers for unlabeled container, got %d", n)
+	}
+}
+
+// A labeled container that is stopped when the backend starts must still be
+// tracked, so it is served once it is started again.
+func TestScanExistingContainersIncludesStopped(t *testing.T) {
+	resetTracking()
+	t.Cleanup(resetTracking)
+
+	cli := &fakeDockerClient{}
+	if err := scanExistingContainers(context.Background(), cli); err != nil {
+		t.Fatalf("want no error, got %v", err)
+	}
+
+	if len(cli.containerListOpts) != 1 || !cli.containerListOpts[0].All {
+		t.Errorf("want one ContainerList call with All=true, got %+v", cli.containerListOpts)
 	}
 }
 

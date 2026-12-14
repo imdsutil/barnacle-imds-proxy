@@ -171,6 +171,62 @@ func TestMonitorDockerEventsContainerCreate(t *testing.T) {
 	}
 }
 
+// A labeled container created while the backend was down produces no create
+// event. Its start event must be enough to track it and connect its networks.
+func TestMonitorDockerEventsContainerStartUntracked(t *testing.T) {
+	resetTracking()
+	t.Cleanup(resetTracking)
+	resetManagedNetworks()
+	t.Cleanup(resetManagedNetworks)
+
+	containerID := "monitor-start-abc"
+	before := container.InspectResponse{
+		ContainerJSONBase: &container.ContainerJSONBase{
+			ID:    containerID,
+			Name:  "/monitor-start",
+			State: &container.State{Running: true},
+		},
+		Config: &container.Config{Labels: map[string]string{"imds-proxy.enabled": "true"}},
+		NetworkSettings: &container.NetworkSettings{
+			Networks: map[string]*network.EndpointSettings{},
+		},
+	}
+	after := before
+	after.NetworkSettings = &container.NetworkSettings{
+		Networks: map[string]*network.EndpointSettings{
+			".imds-169.254.169.0": {NetworkID: "net1", IPAddress: "169.254.169.2"},
+		},
+	}
+
+	cli := newMonitorDockerClient()
+	cli.fakeDockerClient.inspectSequence = []container.InspectResponse{before, after}
+	cli.fakeDockerClient.networkList = []network.Summary{{Name: ".imds-169.254.169.0"}}
+
+	withDockerClient(t, cli)
+	done := withShutdownChan(t)
+	finished, shutdown := startMonitor(t, done)
+	time.Sleep(20 * time.Millisecond)
+
+	cli.eventsCh <- events.Message{
+		Type:   events.ContainerEventType,
+		Action: "start",
+		Actor: events.Actor{
+			ID:         containerID,
+			Attributes: map[string]string{"imds-proxy.enabled": "true"},
+		},
+	}
+	time.Sleep(100 * time.Millisecond)
+	shutdown()
+	<-finished
+
+	if got, _ := findContainerByIP("169.254.169.2"); got == nil || got.ContainerID != containerID {
+		t.Errorf("want %s found by IP after start event, got %+v", containerID, got)
+	}
+	if len(cli.networkConnectCalls) != 1 || cli.networkConnectCalls[0] != ".imds-169.254.169.0" {
+		t.Errorf("want one connect to .imds-169.254.169.0, got %v", cli.networkConnectCalls)
+	}
+}
+
 func TestMonitorDockerEventsContainerCreateNoLabel(t *testing.T) {
 	resetTracking()
 	t.Cleanup(resetTracking)

@@ -683,10 +683,15 @@ func monitorDockerEvents() {
 		case event := <-eventsChan:
 			if event.Type == events.ContainerEventType {
 				switch event.Action {
-				case "create":
-					logger.Infof("Container created: %s (image: %s)", shortID(event.Actor.ID), event.Actor.Attributes["image"])
-					// Check if container has the enabled label
-					if event.Actor.Attributes["imds-proxy.enabled"] == "true" {
+				case "create", "start":
+					logger.Infof("Container %s: %s (image: %s)", event.Action, shortID(event.Actor.ID), event.Actor.Attributes["image"])
+					// A start event matters only for a container the backend has not
+					// seen, such as one created while the backend was down. Network
+					// events keep a tracked container up to date.
+					tracker.mu.RLock()
+					_, tracked := tracker.byID[event.Actor.ID]
+					tracker.mu.RUnlock()
+					if event.Actor.Attributes["imds-proxy.enabled"] == "true" && !tracked {
 						if err := addContainerToTrackingWithNetwork(ctx, dockerClient, event.Actor.ID, true); err != nil {
 							logger.Errorf("Failed to add container to tracking: %v", err)
 						}
@@ -723,7 +728,8 @@ func monitorDockerEvents() {
 }
 
 func scanExistingContainers(ctx context.Context, cli DockerClient) error {
-	containers, err := cli.ContainerList(ctx, container.ListOptions{})
+	// Include stopped containers so they are served when they start again.
+	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true})
 	if err != nil {
 		return err
 	}
