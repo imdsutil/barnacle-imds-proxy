@@ -469,13 +469,13 @@ func saveSettings(ctx echo.Context) error {
 		return ctx.JSON(http.StatusBadRequest, map[string]string{"error": "only one address per /24 (IPv4) or /64 (IPv6) subnet is supported"})
 	}
 
-	settings.Set(newSettings)
-
-	// Persist settings to disk
-	if err := persistSettings(); err != nil {
+	// Persist settings to disk first, so a failed save changes nothing.
+	if err := persistSettings(newSettings); err != nil {
 		logger.Errorf("Failed to persist settings to disk: %v", err)
 		return ctx.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to save settings"})
 	}
+
+	settings.Set(newSettings)
 
 	// Reconcile Docker networks to match the new config.
 	// Capture the function variable to avoid races with test cleanup.
@@ -600,18 +600,37 @@ func findContainerByIP(ip string) (*ProxyLookupResponse, error) {
 	}, nil
 }
 
-func persistSettings() error {
-	// Ensure settings directory exists
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0755); err != nil {
+// persistSettings writes s to settingsPath. It writes a temp file and renames
+// it into place, so a crash mid-write cannot leave a broken settings file.
+func persistSettings(s Settings) error {
+	dir := filepath.Dir(settingsPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
 
-	data, err := json.MarshalIndent(settings.Get(), "", "  ")
+	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	if err := os.WriteFile(settingsPath, data, 0644); err != nil {
+	tmp, err := os.CreateTemp(dir, ".settings-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op after a successful rename
+
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), settingsPath); err != nil {
 		return err
 	}
 

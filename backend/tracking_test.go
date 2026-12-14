@@ -990,7 +990,7 @@ func TestStressRapidSettingsChanges(t *testing.T) {
 					URL: fmt.Sprintf("http://test-%d-%d.example.com", id, j),
 				})
 
-				if err := persistSettings(); err != nil {
+				if err := persistSettings(settings.Get()); err != nil {
 					// Some errors expected due to concurrent writes
 					continue
 				}

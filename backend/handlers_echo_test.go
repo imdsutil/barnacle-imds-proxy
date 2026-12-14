@@ -224,6 +224,32 @@ func TestSaveSettingsLastReconcileUsesNewestSettings(t *testing.T) {
 	}
 }
 
+// If the settings cannot be written, the save fails, so the running settings
+// must stay as they were.
+func TestSaveSettingsPersistFailureKeepsOldSettings(t *testing.T) {
+	old := settingsPath
+	settingsPath = t.TempDir() // a directory, so writing the file fails
+	t.Cleanup(func() { settingsPath = old })
+	withSettings(t, Settings{URL: "http://old.example.com"})
+	withNoOpNotify(t)
+
+	e := echo.New()
+	body := strings.NewReader(`{"url":"http://new.example.com"}`)
+	req := httptest.NewRequest(http.MethodPost, "/settings", body)
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+
+	if err := saveSettings(e.NewContext(req, rec)); err != nil {
+		t.Fatalf("saveSettings() returned error: %v", err)
+	}
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("want status 500, got %d", rec.Code)
+	}
+	if got := settings.Get().URL; got != "http://old.example.com" {
+		t.Errorf("want running settings unchanged, got url %q", got)
+	}
+}
+
 func TestSaveSettingsInvalidJSON(t *testing.T) {
 	withTempSettingsPath(t)
 
