@@ -20,10 +20,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/network"
@@ -53,21 +54,6 @@ func withSettings(t *testing.T, s Settings) {
 	t.Helper()
 	settings.Set(s)
 	t.Cleanup(func() { settings.Set(Settings{}) })
-}
-
-func TestHello(t *testing.T) {
-	e := echo.New()
-	req := httptest.NewRequest(http.MethodGet, "/hello", nil)
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-
-	if err := hello(c); err != nil {
-		t.Fatalf("hello() returned error: %v", err)
-	}
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("want status 200, got %d", rec.Code)
-	}
 }
 
 func TestGetSettings(t *testing.T) {
@@ -136,6 +122,131 @@ func TestSaveSettingsEmptyURL(t *testing.T) {
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("want status 400, got %d", rec.Code)
+	}
+}
+
+// The proxy holds one address per subnet, so a second address in the same
+// subnet would never be served. Reject it, and anything that is not an IP.
+func TestSaveSettingsRejectsUnservableIPs(t *testing.T) {
+	tests := []struct {
+		name string
+		ips  string
+	}{
+		{"not an ip", `["300.1.1.1"]`},
+		{"same ipv4 /24", `["169.254.169.254","169.254.169.10"]`},
+		{"same ipv6 /64", `["fd00:ec2::254","fd00:ec2::23"]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withTempSettingsPath(t)
+			withSettings(t, Settings{URL: "http://old.example.com"})
+			withNoOpNotify(t)
+
+			e := echo.New()
+			body := strings.NewReader(`{"url":"http://localhost:8080","customIPs":` + tt.ips + `}`)
+			req := httptest.NewRequest(http.MethodPost, "/settings", body)
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+
+			if err := saveSettings(e.NewContext(req, rec)); err != nil {
+				t.Fatalf("saveSettings() returned error: %v", err)
+			}
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("want status 400, got %d", rec.Code)
+			}
+			if got := settings.Get(); got.URL != "http://old.example.com" {
+				t.Errorf("want settings unchanged, got url %q", got.URL)
+			}
+		})
+	}
+}
+
+// Two quick saves start two reconciles. However they interleave, the networks
+// must end up matching the newest settings.
+func TestSaveSettingsLastReconcileUsesNewestSettings(t *testing.T) {
+	withTempSettingsPath(t)
+	withSettings(t, Settings{})
+	withNoOpNotify(t)
+
+	var mu sync.Mutex
+	var got [][]NetworkConfig
+	calls := 0
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{}, 2)
+	reconcileNetworksFn = func(_ context.Context, _ DockerClient, desired []NetworkConfig) error {
+		mu.Lock()
+		calls++
+		first := calls == 1
+		mu.Unlock()
+		if first {
+			close(entered)
+			<-release
+		}
+		mu.Lock()
+		got = append(got, desired)
+		mu.Unlock()
+		done <- struct{}{}
+		return nil
+	}
+
+	save := func(ip string) {
+		e := echo.New()
+		body := strings.NewReader(`{"url":"http://localhost:8080","customIPs":["` + ip + `"]}`)
+		req := httptest.NewRequest(http.MethodPost, "/settings", body)
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		if err := saveSettings(e.NewContext(req, rec)); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("save %s: err=%v status=%d", ip, err, rec.Code)
+		}
+	}
+
+	save("169.254.169.254")
+	<-entered
+	save("100.100.100.200")
+	// Give the second reconcile time to finish first, if nothing stops it.
+	pending := 2
+	select {
+	case <-done:
+		pending--
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	for ; pending > 0; pending-- {
+		<-done
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	last := got[len(got)-1]
+	if len(last) != 1 || last[0].ProxyIPv4 != "100.100.100.200" {
+		t.Errorf("want last reconcile for 100.100.100.200, got %+v", last)
+	}
+}
+
+// If the settings cannot be written, the save fails, so the running settings
+// must stay as they were.
+func TestSaveSettingsPersistFailureKeepsOldSettings(t *testing.T) {
+	old := settingsPath
+	settingsPath = t.TempDir() // a directory, so writing the file fails
+	t.Cleanup(func() { settingsPath = old })
+	withSettings(t, Settings{URL: "http://old.example.com"})
+	withNoOpNotify(t)
+
+	e := echo.New()
+	body := strings.NewReader(`{"url":"http://new.example.com"}`)
+	req := httptest.NewRequest(http.MethodPost, "/settings", body)
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+
+	if err := saveSettings(e.NewContext(req, rec)); err != nil {
+		t.Fatalf("saveSettings() returned error: %v", err)
+	}
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("want status 500, got %d", rec.Code)
+	}
+	if got := settings.Get().URL; got != "http://old.example.com" {
+		t.Errorf("want running settings unchanged, got url %q", got)
 	}
 }
 
@@ -324,6 +435,45 @@ func TestReconcileNetworksRemovesOnSubnetChange(t *testing.T) {
 	}
 }
 
+// Docker gives an IPv6-only network an IPv4 subnet of its own. That extra
+// subnet must not make reconcile remove and recreate the network.
+func TestReconcileNetworksKeepsIPv6NetworkWithAutoIPv4Subnet(t *testing.T) {
+	managedNetworksMutex.Lock()
+	managedNetworks = nil
+	managedNetworksMutex.Unlock()
+	t.Cleanup(func() {
+		managedNetworksMutex.Lock()
+		managedNetworks = nil
+		managedNetworksMutex.Unlock()
+	})
+
+	cli := &fakeDockerClient{
+		networkList: []network.Summary{
+			{
+				ID:     "net-v6",
+				Name:   ".imds-fd00-ec2--",
+				Labels: map[string]string{imdsManagedLabel: "true"},
+				IPAM: network.IPAM{
+					Config: []network.IPAMConfig{
+						{Subnet: "fd00:ec2::/64"},
+						{Subnet: "10.231.3.0/24"},
+					},
+				},
+			},
+		},
+	}
+	desired := []NetworkConfig{
+		{Name: ".imds-fd00-ec2--", IPv6Subnet: "fd00:ec2::/64", ProxyIPv6: "fd00:ec2::254"},
+	}
+
+	if err := reconcileNetworks(context.Background(), cli, desired); err != nil {
+		t.Fatalf("reconcileNetworks() error: %v", err)
+	}
+	if len(cli.networkRemoveCalls) != 0 || len(cli.networkCreateCalls) != 0 {
+		t.Errorf("want network kept, got removes=%v creates=%v", cli.networkRemoveCalls, cli.networkCreateCalls)
+	}
+}
+
 func TestReconcileNetworksListError(t *testing.T) {
 	cli := &fakeDockerClient{networkListErr: errors.New("docker unavailable")}
 	if err := reconcileNetworks(context.Background(), cli, nil); err == nil {
@@ -382,6 +532,40 @@ func TestGetContainersEmpty(t *testing.T) {
 	}
 	if len(result.Containers) != 0 {
 		t.Errorf("want empty containers, got %d items", len(result.Containers))
+	}
+}
+
+// lockCheckingInspectClient records whether the tracker lock was held while
+// Docker was being called.
+type lockCheckingInspectClient struct {
+	fakeDockerClient
+	lockHeld bool
+}
+
+func (c *lockCheckingInspectClient) ContainerInspect(ctx context.Context, id string) (container.InspectResponse, error) {
+	if tracker.mu.TryLock() {
+		tracker.mu.Unlock()
+	} else {
+		c.lockHeld = true
+	}
+	return c.fakeDockerClient.ContainerInspect(ctx, id)
+}
+
+// The proxy state query calls Docker and can take seconds. It must not hold
+// the tracker lock meanwhile, or event handling and proxy lookups wait on it.
+func TestGetContainersDoesNotHoldTrackerLockDuringDockerCall(t *testing.T) {
+	resetTracking()
+	t.Cleanup(resetTracking)
+	cli := &lockCheckingInspectClient{}
+	withDockerClient(t, cli)
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/containers", nil)
+	if err := getContainers(e.NewContext(req, httptest.NewRecorder())); err != nil {
+		t.Fatalf("getContainers() returned error: %v", err)
+	}
+	if cli.lockHeld {
+		t.Error("getContainers held the tracker lock while calling Docker")
 	}
 }
 
@@ -554,54 +738,6 @@ func TestIpInNetworkConfigInvalidIP(t *testing.T) {
 	cfg := NetworkConfig{IPv4Subnet: "169.254.169.0/24"}
 	if ipInNetworkConfig("not-an-ip", cfg) {
 		t.Error("want invalid IP to return false")
-	}
-}
-
-func TestGetProxyComposeSuccess(t *testing.T) {
-	dir := t.TempDir()
-	yamlPath := filepath.Join(dir, "compose.yaml")
-	content := []byte("version: '3'\nservices:\n  proxy:\n    image: test\n")
-	if err := os.WriteFile(yamlPath, content, 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	old := proxyComposePath
-	proxyComposePath = yamlPath
-	t.Cleanup(func() { proxyComposePath = old })
-
-	e := echo.New()
-	req := httptest.NewRequest(http.MethodGet, "/proxy-compose", nil)
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-
-	if err := getProxyCompose(c); err != nil {
-		t.Fatalf("getProxyCompose() returned error: %v", err)
-	}
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("want status 200, got %d", rec.Code)
-	}
-	if rec.Body.String() != string(content) {
-		t.Errorf("want yaml content %q, got %q", string(content), rec.Body.String())
-	}
-}
-
-func TestGetProxyComposeMissing(t *testing.T) {
-	old := proxyComposePath
-	proxyComposePath = "/nonexistent/path/compose.yaml"
-	t.Cleanup(func() { proxyComposePath = old })
-
-	e := echo.New()
-	req := httptest.NewRequest(http.MethodGet, "/proxy-compose", nil)
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-
-	if err := getProxyCompose(c); err != nil {
-		t.Fatalf("getProxyCompose() returned error: %v", err)
-	}
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("want status 500, got %d", rec.Code)
 	}
 }
 

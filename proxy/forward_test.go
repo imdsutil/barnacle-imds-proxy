@@ -228,3 +228,31 @@ func TestForwardRequestLocalhostRewrite(t *testing.T) {
 	_ = forwardRequest(rec, req, &lookupResponse{ContainerID: "abc", Name: "/app", Labels: map[string]string{}})
 	// No assertion on success - this test exercises the rewrite code path.
 }
+
+// The server must not cut off a response while the forward client is still
+// allowed to wait for the credential server.
+func TestProxyServerWriteTimeoutCoversForwardTimeout(t *testing.T) {
+	srv := newProxyServer()
+	if srv.WriteTimeout <= forwardTimeout {
+		t.Errorf("want WriteTimeout > forwardTimeout (%v), got %v", forwardTimeout, srv.WriteTimeout)
+	}
+}
+
+func TestBuildTargetURL(t *testing.T) {
+	tests := []struct {
+		base, path, want string
+	}{
+		{"http://localhost:8080", "/latest/meta-data/", "http://host.docker.internal:8080/latest/meta-data/"},
+		{"http://localhost:8080/", "/latest/meta-data/", "http://host.docker.internal:8080/latest/meta-data/"},
+		{"http://127.0.0.1:8080", "/latest", "http://host.docker.internal:8080/latest"},
+		{"http://localhost", "/latest", "http://host.docker.internal/latest"},
+		{"http://127.0.0.10:8080", "/latest", "http://127.0.0.10:8080/latest"},
+		{"https://api.example.com/base/", "/latest?x=1", "https://api.example.com/base/latest?x=1"},
+	}
+	for _, tt := range tests {
+		r := httptest.NewRequest(http.MethodGet, tt.path, nil)
+		if got := buildTargetURL(tt.base, r); got != tt.want {
+			t.Errorf("buildTargetURL(%q, %q) = %q, want %q", tt.base, tt.path, got, tt.want)
+		}
+	}
+}

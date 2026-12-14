@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,8 +34,9 @@ import (
 // monitorDockerClient extends fakeDockerClient with controllable event channels.
 type monitorDockerClient struct {
 	fakeDockerClient
-	eventsCh chan events.Message
-	errCh    chan error
+	eventsCh    chan events.Message
+	errCh       chan error
+	eventsCalls atomic.Int32
 }
 
 func newMonitorDockerClient() *monitorDockerClient {
@@ -45,6 +47,7 @@ func newMonitorDockerClient() *monitorDockerClient {
 }
 
 func (m *monitorDockerClient) Events(_ context.Context, _ events.ListOptions) (<-chan events.Message, <-chan error) {
+	m.eventsCalls.Add(1)
 	return m.eventsCh, m.errCh
 }
 
@@ -171,6 +174,64 @@ func TestMonitorDockerEventsContainerCreate(t *testing.T) {
 	}
 }
 
+// A labeled container created while the backend was down produces no create
+// event. Its start event must be enough to track it and connect its networks.
+func TestMonitorDockerEventsContainerStartUntracked(t *testing.T) {
+	resetTracking()
+	t.Cleanup(resetTracking)
+	resetManagedNetworks()
+	t.Cleanup(resetManagedNetworks)
+	managedNetworksMutex.Lock()
+	managedNetworks = []string{".imds-169.254.169.0"}
+	managedNetworksMutex.Unlock()
+
+	containerID := "monitor-start-abc"
+	before := container.InspectResponse{
+		ContainerJSONBase: &container.ContainerJSONBase{
+			ID:    containerID,
+			Name:  "/monitor-start",
+			State: &container.State{Running: true},
+		},
+		Config: &container.Config{Labels: map[string]string{"imds-proxy.enabled": "true"}},
+		NetworkSettings: &container.NetworkSettings{
+			Networks: map[string]*network.EndpointSettings{},
+		},
+	}
+	after := before
+	after.NetworkSettings = &container.NetworkSettings{
+		Networks: map[string]*network.EndpointSettings{
+			".imds-169.254.169.0": {NetworkID: "net1", IPAddress: "169.254.169.2"},
+		},
+	}
+
+	cli := newMonitorDockerClient()
+	cli.fakeDockerClient.inspectSequence = []container.InspectResponse{before, after}
+
+	withDockerClient(t, cli)
+	done := withShutdownChan(t)
+	finished, shutdown := startMonitor(t, done)
+	time.Sleep(20 * time.Millisecond)
+
+	cli.eventsCh <- events.Message{
+		Type:   events.ContainerEventType,
+		Action: "start",
+		Actor: events.Actor{
+			ID:         containerID,
+			Attributes: map[string]string{"imds-proxy.enabled": "true"},
+		},
+	}
+	time.Sleep(100 * time.Millisecond)
+	shutdown()
+	<-finished
+
+	if got, _ := findContainerByIP("169.254.169.2"); got == nil || got.ContainerID != containerID {
+		t.Errorf("want %s found by IP after start event, got %+v", containerID, got)
+	}
+	if len(cli.networkConnectCalls) != 1 || cli.networkConnectCalls[0] != ".imds-169.254.169.0" {
+		t.Errorf("want one connect to .imds-169.254.169.0, got %v", cli.networkConnectCalls)
+	}
+}
+
 func TestMonitorDockerEventsContainerCreateNoLabel(t *testing.T) {
 	resetTracking()
 	t.Cleanup(resetTracking)
@@ -286,41 +347,39 @@ func TestMonitorDockerEventsNetworkConnectUntracked(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 }
 
-func TestMonitorDockerEventsErrChanEOF(t *testing.T) {
-	resetTracking()
-	t.Cleanup(resetTracking)
+// When the event stream ends, the monitor must subscribe again and catch up
+// with a rescan, instead of stopping for good.
+func TestMonitorDockerEventsResubscribesAfterStreamError(t *testing.T) {
+	for _, streamErr := range []error{io.EOF, errors.New("docker daemon disconnected")} {
+		t.Run(streamErr.Error(), func(t *testing.T) {
+			resetTracking()
+			t.Cleanup(resetTracking)
+			old := eventsRetryDelay
+			eventsRetryDelay = time.Millisecond
+			t.Cleanup(func() { eventsRetryDelay = old })
 
-	cli := newMonitorDockerClient()
-	withDockerClient(t, cli)
-	done := withShutdownChan(t)
-	finished, _ := startMonitor(t, done)
-	time.Sleep(20 * time.Millisecond)
+			cli := newMonitorDockerClient()
+			withDockerClient(t, cli)
+			done := withShutdownChan(t)
+			finished, shutdown := startMonitor(t, done)
+			time.Sleep(20 * time.Millisecond)
 
-	cli.errCh <- io.EOF
+			cli.errCh <- streamErr
 
-	select {
-	case <-finished:
-	case <-time.After(500 * time.Millisecond):
-		t.Error("monitorDockerEvents did not return after io.EOF")
-	}
-}
+			deadline := time.Now().Add(500 * time.Millisecond)
+			for cli.eventsCalls.Load() < 2 && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			shutdown()
+			<-finished
 
-func TestMonitorDockerEventsErrChanError(t *testing.T) {
-	resetTracking()
-	t.Cleanup(resetTracking)
-
-	cli := newMonitorDockerClient()
-	withDockerClient(t, cli)
-	done := withShutdownChan(t)
-	finished, _ := startMonitor(t, done)
-	time.Sleep(20 * time.Millisecond)
-
-	cli.errCh <- errors.New("docker daemon disconnected")
-
-	select {
-	case <-finished:
-	case <-time.After(500 * time.Millisecond):
-		t.Error("monitorDockerEvents did not return after error")
+			if n := cli.eventsCalls.Load(); n != 2 {
+				t.Errorf("want 2 event subscriptions, got %d", n)
+			}
+			if n := len(cli.containerListOpts); n != 2 {
+				t.Errorf("want a rescan after resubscribing (2 scans), got %d", n)
+			}
+		})
 	}
 }
 

@@ -38,3 +38,5 @@ The server responds to all paths and logs every incoming request including heade
 ```bash
 curl http://localhost:8080/test
 ```
+
+Add `?delay=<duration>` to make a response slow, for example `?delay=7s`.

@@ -15,14 +15,26 @@
 package main
 
 import (
+	"context"
 	"io"
 	"log"
+	"net"
+	"net/http"
 	"os"
+	"strings"
 )
 
 func init() {
 	// Silence logger output during tests unless VERBOSE_TESTS env var is set
 	if os.Getenv("VERBOSE_TESTS") == "" {
 		log.SetOutput(io.Discard)
+	}
+
+	// The proxy rewrites loopback forward URLs to host.docker.internal. Resolve
+	// that name to loopback here, as Docker Desktop resolves it to the host, so
+	// tests can forward to httptest servers.
+	var dialer net.Dialer
+	http.DefaultTransport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return dialer.DialContext(ctx, network, strings.Replace(addr, "host.docker.internal", "127.0.0.1", 1))
 	}
 }

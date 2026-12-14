@@ -204,12 +204,13 @@ func (s *settingsStore) Set(v Settings) {
 }
 
 var (
-	settings         = &settingsStore{}
-	settingsPath     = "/data/settings.json"
-	proxyComposePath = "/imds-proxy-compose.yaml"
+	settings     = &settingsStore{}
+	settingsPath = "/data/settings.json"
 
 	managedNetworks      []string
 	managedNetworksMutex sync.RWMutex
+
+	reconcileMu sync.Mutex
 
 	dockerClient DockerClient
 	shutdownChan = make(chan struct{})
@@ -341,10 +342,8 @@ func main() {
 	}
 	router.Listener = ln
 
-	router.GET("/hello", hello)
 	router.GET("/settings", getSettings)
 	router.POST("/settings", saveSettings)
-	router.GET("/proxy-compose", getProxyCompose)
 	router.GET("/containers", getContainers)
 	router.GET("/compose-project-name", getComposeProjectName)
 
@@ -376,26 +375,6 @@ func startProxySocketServer(socketPath string) {
 
 func listen(path string) (net.Listener, error) {
 	return net.Listen("unix", path)
-}
-
-func getLocalIP() (string, error) {
-	hostname, err := os.Hostname()
-	if err != nil {
-		return "", err
-	}
-
-	addrs, err := net.LookupIP(hostname)
-	if err != nil {
-		return "", err
-	}
-
-	for _, addr := range addrs {
-		if addr.To4() != nil && !addr.IsLoopback() {
-			return addr.String(), nil
-		}
-	}
-
-	return "", errors.New("no IPv4 address found")
 }
 
 func updateIPIndex(containerID string) {
@@ -461,18 +440,6 @@ func shortID(containerID string) string {
 	return containerID
 }
 
-func hello(ctx echo.Context) error {
-	ip, err := getLocalIP()
-	if err != nil {
-		ip = "unknown"
-	}
-	return ctx.JSON(http.StatusOK, HTTPMessageBody{Message: ip})
-}
-
-type HTTPMessageBody struct {
-	Message string
-}
-
 func getSettings(ctx echo.Context) error {
 	return ctx.JSON(http.StatusOK, settings.Get())
 }
@@ -488,24 +455,40 @@ func saveSettings(ctx echo.Context) error {
 		return ctx.JSON(http.StatusBadRequest, map[string]string{"error": "url is required"})
 	}
 
+	for _, ip := range newSettings.CustomIPs {
+		if net.ParseIP(strings.TrimSpace(ip)) == nil {
+			return ctx.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("%q is not an IP address", ip)})
+		}
+	}
+
 	newSettings.NetworkConfig = computeNetworkConfig(newSettings.CustomIPs)
 
-	settings.Set(newSettings)
+	// The proxy holds one address per network, so a second address in the
+	// same subnet would never be served.
+	if len(newSettings.NetworkConfig) != len(newSettings.CustomIPs) {
+		return ctx.JSON(http.StatusBadRequest, map[string]string{"error": "only one address per /24 (IPv4) or /64 (IPv6) subnet is supported"})
+	}
 
-	// Persist settings to disk
-	if err := persistSettings(); err != nil {
+	// Persist settings to disk first, so a failed save changes nothing.
+	if err := persistSettings(newSettings); err != nil {
 		logger.Errorf("Failed to persist settings to disk: %v", err)
 		return ctx.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to save settings"})
 	}
+
+	settings.Set(newSettings)
 
 	// Reconcile Docker networks to match the new config.
 	// Capture the function variable to avoid races with test cleanup.
 	reconcileFn := reconcileNetworksFn
 	dc := dockerClient // capture to avoid race with test cleanup
 	go func() {
+		// One reconcile at a time, each from the newest settings, so a slow
+		// earlier save cannot finish last and undo a later one.
+		reconcileMu.Lock()
+		defer reconcileMu.Unlock()
 		rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := reconcileFn(rctx, dc, newSettings.NetworkConfig); err != nil {
+		if err := reconcileFn(rctx, dc, settings.Get().NetworkConfig); err != nil {
 			logger.Errorf("Failed to reconcile networks after settings save: %v", err)
 		}
 	}()
@@ -516,16 +499,6 @@ func saveSettings(ctx echo.Context) error {
 	logger.Infof("Settings saved: url=%s customIPs=%v networks=%d",
 		newSettings.URL, newSettings.CustomIPs, len(newSettings.NetworkConfig))
 	return ctx.JSON(http.StatusOK, map[string]string{"message": "Settings saved successfully"})
-}
-
-func getProxyCompose(ctx echo.Context) error {
-	data, err := os.ReadFile(proxyComposePath)
-	if err != nil {
-		logger.Errorf("Failed to read proxy compose file: %v", err)
-		return ctx.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to read proxy compose file"})
-	}
-
-	return ctx.Blob(http.StatusOK, "text/yaml", data)
 }
 
 func loadSettings() error {
@@ -627,18 +600,37 @@ func findContainerByIP(ip string) (*ProxyLookupResponse, error) {
 	}, nil
 }
 
-func persistSettings() error {
-	// Ensure settings directory exists
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0755); err != nil {
+// persistSettings writes s to settingsPath. It writes a temp file and renames
+// it into place, so a crash mid-write cannot leave a broken settings file.
+func persistSettings(s Settings) error {
+	dir := filepath.Dir(settingsPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
 
-	data, err := json.MarshalIndent(settings.Get(), "", "  ")
+	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	if err := os.WriteFile(settingsPath, data, 0644); err != nil {
+	tmp, err := os.CreateTemp(dir, ".settings-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op after a successful rename
+
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), settingsPath); err != nil {
 		return err
 	}
 
@@ -646,27 +638,14 @@ func persistSettings() error {
 	return nil
 }
 
+// eventsRetryDelay is how long to wait before subscribing to Docker events
+// again after the stream ends.
+var eventsRetryDelay = time.Second
+
 func monitorDockerEvents() {
 	ctx := context.Background()
 
 	logger.Infof("Started monitoring Docker container events")
-
-	// If we have saved network config, reconcile networks to match.
-	// Otherwise just discover what's already there (compose defaults).
-	savedNetConfig := settings.Get().NetworkConfig
-
-	if len(savedNetConfig) > 0 {
-		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		if err := reconcileNetworks(rctx, dockerClient, savedNetConfig); err != nil {
-			logger.Errorf("Failed to reconcile networks on startup: %v", err)
-		}
-		cancel()
-	} else {
-		// No saved config -- discover existing networks (compose defaults)
-		if err := discoverManagedNetworks(ctx, dockerClient); err != nil {
-			logger.Errorf("Failed to discover managed networks: %v", err)
-		}
-	}
 
 	// Scan existing containers
 	if err := scanExistingContainers(ctx, dockerClient); err != nil {
@@ -683,10 +662,15 @@ func monitorDockerEvents() {
 		case event := <-eventsChan:
 			if event.Type == events.ContainerEventType {
 				switch event.Action {
-				case "create":
-					logger.Infof("Container created: %s (image: %s)", shortID(event.Actor.ID), event.Actor.Attributes["image"])
-					// Check if container has the enabled label
-					if event.Actor.Attributes["imds-proxy.enabled"] == "true" {
+				case "create", "start":
+					logger.Infof("Container %s: %s (image: %s)", event.Action, shortID(event.Actor.ID), event.Actor.Attributes["image"])
+					// A start event matters only for a container the backend has not
+					// seen, such as one created while the backend was down. Network
+					// events keep a tracked container up to date.
+					tracker.mu.RLock()
+					_, tracked := tracker.byID[event.Actor.ID]
+					tracker.mu.RUnlock()
+					if event.Actor.Attributes["imds-proxy.enabled"] == "true" && !tracked {
 						if err := addContainerToTrackingWithNetwork(ctx, dockerClient, event.Actor.ID, true); err != nil {
 							logger.Errorf("Failed to add container to tracking: %v", err)
 						}
@@ -717,13 +701,26 @@ func monitorDockerEvents() {
 			if err != nil && err != io.EOF {
 				logger.Errorf("Error monitoring Docker events: %v", err)
 			}
-			return
+			// The stream has ended. Subscribe again, then rescan, because
+			// events were missed in between.
+			select {
+			case <-shutdownChan:
+				logger.Infof("Shutting down Docker event monitoring")
+				return
+			case <-time.After(eventsRetryDelay):
+			}
+			logger.Infof("Resubscribing to Docker events")
+			eventsChan, errChan = dockerClient.Events(ctx, events.ListOptions{})
+			if err := scanExistingContainers(ctx, dockerClient); err != nil {
+				logger.Errorf("Failed to rescan containers: %v", err)
+			}
 		}
 	}
 }
 
 func scanExistingContainers(ctx context.Context, cli DockerClient) error {
-	containers, err := cli.ContainerList(ctx, container.ListOptions{})
+	// Include stopped containers so they are served when they start again.
+	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true})
 	if err != nil {
 		return err
 	}
@@ -1090,27 +1087,16 @@ func reconcileNetworks(ctx context.Context, cli DockerClient, desired []NetworkC
 	return nil
 }
 
-// networkSubnetsMatch reports whether an existing managed network's IPAM
-// subnets exactly match the desired NetworkConfig (set-equal on subnet CIDR).
+// networkSubnetsMatch reports whether an existing managed network has every
+// subnet the desired NetworkConfig asks for. Extra subnets are ignored, because
+// Docker adds an IPv4 subnet of its own to an IPv6-only network.
 func networkSubnetsMatch(existing network.Summary, desired NetworkConfig) bool {
-	want := map[string]bool{}
-	if desired.IPv4Subnet != "" {
-		want[desired.IPv4Subnet] = true
-	}
-	if desired.IPv6Subnet != "" {
-		want[desired.IPv6Subnet] = true
-	}
 	have := map[string]bool{}
 	for _, c := range existing.IPAM.Config {
-		if c.Subnet != "" {
-			have[c.Subnet] = true
-		}
+		have[c.Subnet] = true
 	}
-	if len(want) != len(have) {
-		return false
-	}
-	for s := range want {
-		if !have[s] {
+	for _, want := range []string{desired.IPv4Subnet, desired.IPv6Subnet} {
+		if want != "" && !have[want] {
 			return false
 		}
 	}
@@ -1134,19 +1120,19 @@ func disconnectAllFromNetwork(ctx context.Context, cli DockerClient, networkName
 }
 
 func getContainers(ctx echo.Context) error {
-	tracker.mu.RLock()
-	defer tracker.mu.RUnlock()
-
 	s := settings.Get()
 	netConfig := s.NetworkConfig
 	customIPs := s.CustomIPs
 
+	tracker.mu.RLock()
 	containerList := make([]ContainerInfo, 0, len(tracker.byID))
 	for _, info := range tracker.byID {
 		info.Addresses = buildAddressStatuses(info.Networks, netConfig, customIPs)
 		containerList = append(containerList, info)
 	}
+	tracker.mu.RUnlock()
 
+	// Query Docker without the lock: it can take seconds.
 	queryCtx, cancel := context.WithTimeout(ctx.Request().Context(), 3*time.Second)
 	defer cancel()
 	proxyStatus := queryProxyContainerState(queryCtx, dockerClient)
@@ -1189,59 +1175,30 @@ func getComposeProjectName(ctx echo.Context) error {
 }
 
 func notifyProxyConfigUpdate() {
-	maxRetries := 3
-	backoff := 100 * time.Millisecond
-	socketPath := proxyNotificationSocketPath
-
-	for attempt := 0; attempt < maxRetries; attempt++ {
-		if attempt > 0 {
-			time.Sleep(backoff)
-			backoff *= 2
-		}
-
-		client := &http.Client{
-			Transport: &http.Transport{
-				DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-					return net.Dial("unix", socketPath)
-				},
-			},
-			Timeout: 5 * time.Second,
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/config-updated", nil)
-		if err != nil {
-			cancel()
-			logger.Errorf("Failed to create proxy notification request: %v", err)
-			return
-		}
-
-		resp, err := client.Do(req)
-		cancel()
-
-		if err != nil {
-			logger.Warnf("Attempt %d/%d: Failed to notify proxy of config update: %v", attempt+1, maxRetries, err)
-			continue
-		}
-		resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			logger.Warnf("Attempt %d/%d: Proxy notification returned status %d", attempt+1, maxRetries, resp.StatusCode)
-			continue
-		}
-
-		logger.Infof("Proxy notified of configuration update")
-		return
-	}
-
-	logger.Errorf("Failed to notify proxy of config update after %d attempts", maxRetries)
+	notifyProxy("/config-updated", nil, "config update")
 }
 
 func notifyProxyContainerDestroyed(containerID string) {
-	maxRetries := 3
+	body, _ := json.Marshal(map[string]string{"containerId": containerID})
+	notifyProxy("/container-destroyed", body, "container "+shortID(containerID)+" destruction")
+}
+
+// notifyProxy posts body to path on the proxy's notification socket. It
+// retries with backoff, because the proxy may be starting up.
+func notifyProxy(path string, body []byte, what string) {
+	const maxRetries = 3
 	backoff := 100 * time.Millisecond
 	socketPath := proxyNotificationSocketPath
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var dialer net.Dialer
+				return dialer.DialContext(ctx, "unix", socketPath)
+			},
+			DisableKeepAlives: true,
+		},
+		Timeout: 5 * time.Second,
+	}
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		if attempt > 0 {
@@ -1249,50 +1206,21 @@ func notifyProxyContainerDestroyed(containerID string) {
 			backoff *= 2
 		}
 
-		client := &http.Client{
-			Transport: &http.Transport{
-				DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-					return net.Dial("unix", socketPath)
-				},
-			},
-			Timeout: 5 * time.Second,
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-
-		payload := map[string]string{"containerId": containerID}
-		body, err := json.Marshal(payload)
+		resp, err := client.Post("http://unix"+path, "application/json", bytes.NewReader(body))
 		if err != nil {
-			cancel()
-			logger.Errorf("Failed to marshal container destroyed payload: %v", err)
-			return
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/container-destroyed", bytes.NewReader(body))
-		if err != nil {
-			cancel()
-			logger.Errorf("Failed to create proxy container destroyed notification request: %v", err)
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-
-		resp, err := client.Do(req)
-		cancel()
-
-		if err != nil {
-			logger.Warnf("Attempt %d/%d: Failed to notify proxy of container destruction: %v", attempt+1, maxRetries, err)
+			logger.Warnf("Attempt %d/%d: Failed to notify proxy of %s: %v", attempt+1, maxRetries, what, err)
 			continue
 		}
 		resp.Body.Close()
 
 		if resp.StatusCode != http.StatusOK {
-			logger.Warnf("Attempt %d/%d: Proxy container destroyed notification returned status %d", attempt+1, maxRetries, resp.StatusCode)
+			logger.Warnf("Attempt %d/%d: Proxy notification of %s returned status %d", attempt+1, maxRetries, what, resp.StatusCode)
 			continue
 		}
 
-		logger.Infof("Proxy notified of container %s destruction", shortID(containerID))
+		logger.Infof("Proxy notified of %s", what)
 		return
 	}
 
-	logger.Errorf("Failed to notify proxy of container %s destruction after %d attempts", shortID(containerID), maxRetries)
+	logger.Errorf("Failed to notify proxy of %s after %d attempts", what, maxRetries)
 }

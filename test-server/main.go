@@ -35,6 +35,10 @@ type Response struct {
 
 func handler(w http.ResponseWriter, r *http.Request) {
 	trackRequest(r)
+	// ?delay=7s makes the response slow, to test proxy timeouts.
+	if delay, err := time.ParseDuration(r.URL.Query().Get("delay")); err == nil {
+		time.Sleep(delay)
+	}
 	for k, v := range r.Header {
 		w.Header().Set("X-Echo-"+k, v[0])
 	}

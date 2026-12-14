@@ -74,7 +74,7 @@ func TestPersistSettingsWritesFile(t *testing.T) {
 
 	settings.Set(Settings{URL: "http://example.com"})
 
-	if err := persistSettings(); err != nil {
+	if err := persistSettings(settings.Get()); err != nil {
 		t.Fatalf("want no error, got %v", err)
 	}
 
@@ -98,7 +98,7 @@ func TestPersistSettingsWriteError(t *testing.T) {
 	settings.Set(Settings{URL: "http://write-error.example.com"})
 	defer func() { settings.Set(Settings{}) }()
 
-	if err := persistSettings(); err == nil {
+	if err := persistSettings(settings.Get()); err == nil {
 		t.Fatal("want error when writing to a directory path, got nil")
 	}
 }
@@ -112,8 +112,8 @@ func TestPersistSettingsNestedDir(t *testing.T) {
 	settings.Set(Settings{URL: "http://nested.example.com"})
 	defer func() { settings.Set(Settings{}) }()
 
-	if err := persistSettings(); err != nil {
-		t.Fatalf("persistSettings() with nested dir returned error: %v", err)
+	if err := persistSettings(settings.Get()); err != nil {
+		t.Fatalf("persistSettings(settings.Get()) with nested dir returned error: %v", err)
 	}
 
 	if _, err := os.Stat(settingsPath); err != nil {

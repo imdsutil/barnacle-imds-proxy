@@ -39,10 +39,10 @@ The proxy binds to the IMDS link-local addresses inside the VM and listens for H
 3. Adds identity headers to the forwarded request:
    - `X-Container-Id` - full container ID
    - `X-Container-Name` - container name
-   - One header per container label (`X-Label-<key>: <value>`)
+   - `X-Container-Labels` - all container labels as one JSON object, for example `{"imds-proxy.enabled":"true"}`
 4. Streams the response back to the container
 
-If the configured URL uses `localhost`, the proxy rewrites it to `host.docker.internal` before forwarding. This rewrite is necessary because inside the VM, `localhost` refers to the VM itself, not the host machine.
+If the configured URL uses `localhost` or `127.0.0.1`, the proxy rewrites it to `host.docker.internal` before forwarding. This rewrite is necessary because inside the VM, these addresses refer to the VM itself, not the host machine.
 
 ## Networks
 

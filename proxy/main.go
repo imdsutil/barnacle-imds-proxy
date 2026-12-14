@@ -23,6 +23,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -41,6 +42,10 @@ const backendSettingsPath = "http://unix/settings"
 const readTimeout = 5 * time.Second
 
 const writeTimeout = 5 * time.Second
+
+// forwardTimeout limits a call to the credential server. Servers that run a
+// cloud CLI, like the recipes in docs/recipes.md, can take several seconds.
+const forwardTimeout = 30 * time.Second
 
 const cacheTTL = 60 * time.Second
 
@@ -103,20 +108,25 @@ func main() {
 	// Start notification listener for config updates from backend
 	go startNotificationListener()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", handleRequest)
-
-	server := &http.Server{
-		Addr:              ":80",
-		Handler:           mux,
-		ReadHeaderTimeout: readTimeout,
-		ReadTimeout:       readTimeout,
-		WriteTimeout:      writeTimeout,
-	}
+	server := newProxyServer()
 
 	log.Printf("IMDS proxy listening on %s", server.Addr)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("HTTP server error: %v", err)
+	}
+}
+
+func newProxyServer() *http.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", handleRequest)
+
+	return &http.Server{
+		Addr:              ":80",
+		Handler:           mux,
+		ReadHeaderTimeout: readTimeout,
+		ReadTimeout:       readTimeout,
+		// Leave room for the full forward call plus writing its response.
+		WriteTimeout: forwardTimeout + writeTimeout,
 	}
 }
 
@@ -160,13 +170,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func forwardRequest(w http.ResponseWriter, originalReq *http.Request, containerInfo *lookupResponse) error {
-	// Build target URL, replacing localhost with host.docker.internal
-	targetURL := getForwardURL()
-	targetURL = strings.Replace(targetURL, "://localhost", "://host.docker.internal", 1)
-	targetURL += originalReq.URL.Path
-	if originalReq.URL.RawQuery != "" {
-		targetURL += "?" + originalReq.URL.RawQuery
-	}
+	targetURL := buildTargetURL(getForwardURL(), originalReq)
 
 	// Create new request
 	req, err := http.NewRequestWithContext(originalReq.Context(), originalReq.Method, targetURL, originalReq.Body)
@@ -193,7 +197,7 @@ func forwardRequest(w http.ResponseWriter, originalReq *http.Request, containerI
 
 	// Forward the request
 	client := &http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: forwardTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse // Don't follow redirects
 		},
@@ -214,6 +218,26 @@ func forwardRequest(w http.ResponseWriter, originalReq *http.Request, containerI
 	// Copy response body
 	_, err = io.Copy(w, resp.Body)
 	return err
+}
+
+// buildTargetURL joins the configured URL and the request path. A loopback host
+// is rewritten to host.docker.internal, because inside the VM loopback is the
+// VM itself, not the host machine.
+func buildTargetURL(base string, r *http.Request) string {
+	if u, err := url.Parse(base); err == nil && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1") {
+		host := "host.docker.internal"
+		if port := u.Port(); port != "" {
+			host = net.JoinHostPort(host, port)
+		}
+		u.Host = host
+		base = u.String()
+	}
+
+	target := strings.TrimSuffix(base, "/") + r.URL.Path
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	return target
 }
 
 func extractSourceIP(r *http.Request) string {
@@ -293,8 +317,11 @@ func queryBackendForIP(ctx context.Context, ip string) (*lookupResponse, bool, e
 	}
 
 	client := &http.Client{
+		// Each call builds its own transport, so an idle connection would never
+		// be reused or closed. Close it when the call ends.
 		Transport: &http.Transport{
-			DialContext: backendDial,
+			DialContext:       backendDial,
+			DisableKeepAlives: true,
 		},
 		Timeout: 5 * time.Second,
 	}
@@ -334,8 +361,11 @@ func queryBackendForIP(ctx context.Context, ip string) (*lookupResponse, bool, e
 
 func fetchForwardURL(ctx context.Context) (string, error) {
 	client := &http.Client{
+		// Each call builds its own transport, so an idle connection would never
+		// be reused or closed. Close it when the call ends.
 		Transport: &http.Transport{
-			DialContext: backendDial,
+			DialContext:       backendDial,
+			DisableKeepAlives: true,
 		},
 		Timeout: 10 * time.Second,
 	}
