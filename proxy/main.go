@@ -23,6 +23,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -169,13 +170,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func forwardRequest(w http.ResponseWriter, originalReq *http.Request, containerInfo *lookupResponse) error {
-	// Build target URL, replacing localhost with host.docker.internal
-	targetURL := getForwardURL()
-	targetURL = strings.Replace(targetURL, "://localhost", "://host.docker.internal", 1)
-	targetURL += originalReq.URL.Path
-	if originalReq.URL.RawQuery != "" {
-		targetURL += "?" + originalReq.URL.RawQuery
-	}
+	targetURL := buildTargetURL(getForwardURL(), originalReq)
 
 	// Create new request
 	req, err := http.NewRequestWithContext(originalReq.Context(), originalReq.Method, targetURL, originalReq.Body)
@@ -223,6 +218,26 @@ func forwardRequest(w http.ResponseWriter, originalReq *http.Request, containerI
 	// Copy response body
 	_, err = io.Copy(w, resp.Body)
 	return err
+}
+
+// buildTargetURL joins the configured URL and the request path. A loopback host
+// is rewritten to host.docker.internal, because inside the VM loopback is the
+// VM itself, not the host machine.
+func buildTargetURL(base string, r *http.Request) string {
+	if u, err := url.Parse(base); err == nil && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1") {
+		host := "host.docker.internal"
+		if port := u.Port(); port != "" {
+			host = net.JoinHostPort(host, port)
+		}
+		u.Host = host
+		base = u.String()
+	}
+
+	target := strings.TrimSuffix(base, "/") + r.URL.Path
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	return target
 }
 
 func extractSourceIP(r *http.Request) string {

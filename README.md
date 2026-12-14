@@ -40,7 +40,7 @@ Search for "Barnacle" in the Docker Desktop Extensions Marketplace.
 
 2. Open the extension and go to the **Settings** tab.
 
-   - Enter your server URL. You can use `localhost`. The proxy rewrites it to `host.docker.internal` for you.
+   - Enter your server URL. You can use `localhost` or `127.0.0.1`. The proxy rewrites it to `host.docker.internal` for you.
    - Add the IMDS addresses you want to intercept (e.g. `169.254.169.254` for AWS/GCP, `fd00:ec2::254` for AWS IPv6). Any IPv4 or IPv6 address works; see [Common addresses](#common-addresses) below.
 
 3. Add the label `imds-proxy.enabled=true` to any container:

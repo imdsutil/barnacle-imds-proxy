@@ -42,7 +42,7 @@ The proxy binds to the IMDS link-local addresses inside the VM and listens for H
    - One header per container label (`X-Label-<key>: <value>`)
 4. Streams the response back to the container
 
-If the configured URL uses `localhost`, the proxy rewrites it to `host.docker.internal` before forwarding. This rewrite is necessary because inside the VM, `localhost` refers to the VM itself, not the host machine.
+If the configured URL uses `localhost` or `127.0.0.1`, the proxy rewrites it to `host.docker.internal` before forwarding. This rewrite is necessary because inside the VM, these addresses refer to the VM itself, not the host machine.
 
 ## Networks
 
