@@ -89,7 +89,9 @@ The test script starts its own test server and cleans up after itself. Before yo
 make test-e2e
 ```
 
-These tests start a labeled container, verify it gets attached to the IMDS networks, check that IMDS addresses are reachable, and confirm the proxy forwards container identity headers.
+The Docker CLI must talk to Docker Desktop. If your current context is another engine, run `DOCKER_CONTEXT=desktop-linux make test-e2e`.
+
+These tests start a labeled container, verify it gets attached to the IMDS networks, check that IMDS addresses are reachable, and confirm the proxy forwards container identity headers. They also change the settings, and stop and start the controller container. After each test, the script restores the settings to `localhost:8080`.
 
 ## Linting
 

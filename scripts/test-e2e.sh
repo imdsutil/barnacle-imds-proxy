@@ -22,6 +22,9 @@
 # The extension must be configured to point at the appropriate backend URL before running.
 
 CONTAINER_NAME="imds-e2e-test"
+LATE_CONTAINER_NAME="imds-e2e-late"
+CONTROLLER="imds-proxy-controller"
+IPV6_NETWORK=".imds-fd00-ec2--"
 BACKEND="${BACKEND:-test-server}"
 TEST_SERVER_PORT="${TEST_SERVER_PORT:-8080}"
 IMDS_SERVER_PORT="${IMDS_SERVER_PORT:-3333}"
@@ -36,6 +39,41 @@ set_settings() {
         -X POST -H 'Content-Type: application/json' \
         -d "{\"url\":\"$url\",\"customIPs\":[\"169.254.169.254\",\"fd00:ec2::254\"]}" \
         http://localhost/settings >/dev/null
+}
+
+# Post raw settings JSON and print the HTTP status code
+post_settings_status() {
+    docker exec "$CONTROLLER" \
+        curl -s -o /dev/null -w '%{http_code}' --unix-socket "$CONTROLLER_SOCKET" \
+        -X POST -H 'Content-Type: application/json' -d "$1" \
+        http://localhost/settings
+}
+
+base_url() {
+    if [ "$BACKEND" = "test-server" ]; then
+        echo "http://localhost:$TEST_SERVER_PORT"
+    else
+        echo "http://localhost:$IMDS_SERVER_PORT"
+    fi
+}
+
+# Run a command until it succeeds, up to $1 seconds
+retry() {
+    local seconds="$1"
+    shift
+    for _ in $(seq 1 "$seconds"); do
+        "$@" >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    "$@"
+}
+
+controller_ready() {
+    docker exec "$CONTROLLER" curl -sf --unix-socket "$CONTROLLER_SOCKET" http://localhost/settings
+}
+
+late_container_reaches_imds() {
+    docker exec "$LATE_CONTAINER_NAME" wget -qO- --timeout=3 http://169.254.169.254/status
 }
 
 setup_file() {
@@ -58,11 +96,8 @@ setup_file() {
             echo "Test server failed to start on port $TEST_SERVER_PORT" >&2
             return 1
         fi
-
-        set_settings "http://localhost:$TEST_SERVER_PORT"
-    else
-        set_settings "http://localhost:$IMDS_SERVER_PORT"
     fi
+    set_settings "$(base_url)"
 
     # Start a labeled container
     docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
@@ -71,7 +106,7 @@ setup_file() {
     # Wait for controller to attach networks
     for i in $(seq 1 15); do
         networks=$(docker inspect "$CONTAINER_NAME" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null || echo "")
-        if echo "$networks" | grep -q '\.imds-0'; then
+        if echo "$networks" | grep -q '\.imds-169\.254\.169\.0'; then
             return 0
         fi
         sleep 1
@@ -80,8 +115,16 @@ setup_file() {
     return 1
 }
 
+# Undo whatever a test changed, so the next test starts from the base setup
+teardown() {
+    docker start "$CONTROLLER" >/dev/null 2>&1 || true
+    retry 30 controller_ready
+    set_settings "$(base_url)"
+    sleep 1
+}
+
 teardown_file() {
-    docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+    docker rm -f "$CONTAINER_NAME" "$LATE_CONTAINER_NAME" >/dev/null 2>&1 || true
     if [ -f "$BATS_FILE_TMPDIR/test-server.pid" ]; then
         kill "$(cat "$BATS_FILE_TMPDIR/test-server.pid")" 2>/dev/null || true
     fi
@@ -89,13 +132,13 @@ teardown_file() {
 
 # --- network tests ---
 
-@test ".imds-0 network exists" {
-    docker network ls --format '{{.Name}}' | grep -q '\.imds-0'
+@test ".imds-169.254.169.0 network exists" {
+    docker network ls --format '{{.Name}}' | grep -q '\.imds-169\.254\.169\.0'
 }
 
-@test "container is attached to .imds-0" {
+@test "container is attached to .imds-169.254.169.0" {
     networks=$(docker inspect "$CONTAINER_NAME" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}')
-    echo "$networks" | grep -q '\.imds-0'
+    echo "$networks" | grep -q '\.imds-169\.254\.169\.0'
 }
 
 # --- reachability tests (use /status - present on both backends) ---
@@ -121,4 +164,55 @@ teardown_file() {
     [ "$BACKEND" = "test-server" ] || skip "requires test-server backend"
     run docker exec "$CONTAINER_NAME" wget -qS --timeout=5 http://169.254.169.254/ -O /dev/null 2>&1
     echo "$output" | grep -qi 'X-Echo-X-Container-Name'
+}
+
+@test "slow server response is not cut off" {
+    [ "$BACKEND" = "test-server" ] || skip "requires test-server backend"
+    run docker exec "$CONTAINER_NAME" wget -qO- --timeout=15 "http://169.254.169.254/slow?delay=7s"
+    [ "$status" -eq 0 ]
+    echo "$output" | grep -q '"path":"/slow"'
+}
+
+# --- settings tests ---
+
+@test "server url with a trailing slash forwards the request path unchanged" {
+    [ "$BACKEND" = "test-server" ] || skip "requires test-server backend"
+    set_settings "$(base_url)/"
+    sleep 1
+    run docker exec "$CONTAINER_NAME" wget -qS --timeout=5 -O- http://169.254.169.254/echo-path
+    [ "$status" -eq 0 ]
+    ! echo "$output" | grep -q ' 301 '
+    echo "$output" | grep -q '"path":"/echo-path"'
+}
+
+@test "server url using 127.0.0.1 reaches the host" {
+    [ "$BACKEND" = "test-server" ] || skip "requires test-server backend"
+    set_settings "http://127.0.0.1:$TEST_SERVER_PORT"
+    sleep 1
+    docker exec "$CONTAINER_NAME" wget -qO- --timeout=5 http://169.254.169.254/status
+}
+
+@test "two addresses in one subnet are rejected" {
+    code=$(post_settings_status "{\"url\":\"$(base_url)\",\"customIPs\":[\"169.254.169.254\",\"169.254.169.10\"]}")
+    [ "$code" = "400" ]
+}
+
+@test "saving settings keeps the IPv6 network" {
+    before=$(docker network inspect "$IPV6_NETWORK" --format '{{.Id}}')
+    set_settings "$(base_url)"
+    sleep 3
+    after=$(docker network inspect "$IPV6_NETWORK" --format '{{.Id}}')
+    [ "$before" = "$after" ]
+}
+
+# --- controller restart tests ---
+
+@test "container created while the controller is down is served once started" {
+    docker rm -f "$LATE_CONTAINER_NAME" >/dev/null 2>&1 || true
+    docker stop "$CONTROLLER" >/dev/null
+    docker create --name "$LATE_CONTAINER_NAME" --label imds-proxy.enabled=true alpine sleep 3600 >/dev/null
+    docker start "$CONTROLLER" >/dev/null
+    retry 30 controller_ready
+    docker start "$LATE_CONTAINER_NAME" >/dev/null
+    retry 15 late_container_reaches_imds
 }
