@@ -1101,19 +1101,19 @@ func disconnectAllFromNetwork(ctx context.Context, cli DockerClient, networkName
 }
 
 func getContainers(ctx echo.Context) error {
-	tracker.mu.RLock()
-	defer tracker.mu.RUnlock()
-
 	s := settings.Get()
 	netConfig := s.NetworkConfig
 	customIPs := s.CustomIPs
 
+	tracker.mu.RLock()
 	containerList := make([]ContainerInfo, 0, len(tracker.byID))
 	for _, info := range tracker.byID {
 		info.Addresses = buildAddressStatuses(info.Networks, netConfig, customIPs)
 		containerList = append(containerList, info)
 	}
+	tracker.mu.RUnlock()
 
+	// Query Docker without the lock: it can take seconds.
 	queryCtx, cancel := context.WithTimeout(ctx.Request().Context(), 3*time.Second)
 	defer cancel()
 	proxyStatus := queryProxyContainerState(queryCtx, dockerClient)

@@ -509,6 +509,40 @@ func TestGetContainersEmpty(t *testing.T) {
 	}
 }
 
+// lockCheckingInspectClient records whether the tracker lock was held while
+// Docker was being called.
+type lockCheckingInspectClient struct {
+	fakeDockerClient
+	lockHeld bool
+}
+
+func (c *lockCheckingInspectClient) ContainerInspect(ctx context.Context, id string) (container.InspectResponse, error) {
+	if tracker.mu.TryLock() {
+		tracker.mu.Unlock()
+	} else {
+		c.lockHeld = true
+	}
+	return c.fakeDockerClient.ContainerInspect(ctx, id)
+}
+
+// The proxy state query calls Docker and can take seconds. It must not hold
+// the tracker lock meanwhile, or event handling and proxy lookups wait on it.
+func TestGetContainersDoesNotHoldTrackerLockDuringDockerCall(t *testing.T) {
+	resetTracking()
+	t.Cleanup(resetTracking)
+	cli := &lockCheckingInspectClient{}
+	withDockerClient(t, cli)
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/containers", nil)
+	if err := getContainers(e.NewContext(req, httptest.NewRecorder())); err != nil {
+		t.Fatalf("getContainers() returned error: %v", err)
+	}
+	if cli.lockHeld {
+		t.Error("getContainers held the tracker lock while calling Docker")
+	}
+}
+
 func TestGetContainersWithData(t *testing.T) {
 	resetTracking()
 	t.Cleanup(resetTracking)
