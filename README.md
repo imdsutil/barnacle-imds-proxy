@@ -33,7 +33,7 @@ Barnacle's Containers tab lists each labeled container and shows whether it's co
 ## Requirements
 
 - Docker Desktop on macOS, Windows or Linux. Barnacle doesn't work with plain Docker Engine or Podman.
-- An IMDS server on your machine. Each recipe in [docs/recipes.md](docs/recipes.md) lists what it needs, such as the provider's CLI, `socat` and `jq`. The bash scripts need bash 4 or later. macOS includes bash 3.2, so install a newer bash first.
+- An IMDS server on your machine. Each recipe in [docs/recipes.md](docs/recipes.md) lists what it needs, such as the provider's CLI, `socat` and `jq`.
 
 ## Install
 
