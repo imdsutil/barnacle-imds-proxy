@@ -83,7 +83,7 @@ You should see one network per configured IP address (e.g. `.imds-169.254.169.0`
 
 ## Container is not in the Containers tab
 
-The Containers tab only shows containers that have the `imds-proxy.enabled=true` label and are running. Stopped containers are not listed.
+The Containers tab only shows containers that have the `imds-proxy.enabled=true` label. A stopped container stays listed, and its addresses show as disconnected.
 
 If a container is running and labeled but not showing up, check whether the backend is reachable (if it isn't, the warning banner appears). You can also check controller logs to see if the attach event was processed:
 

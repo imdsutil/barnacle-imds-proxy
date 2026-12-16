@@ -32,7 +32,7 @@ Handles the IMDSv2 token endpoint, credentials and region in one server. Reads `
    # socat keeps listening and forks one handler per connection. A one-shot nc loop
    # is unreachable while it rebinds, which breaks SDKs that make several calls in a row.
    if [ "$1" != "--handle" ]; then
-     exec socat TCP-LISTEN:$PORT,reuseaddr,fork SYSTEM:"bash $(realpath "$0") --handle"
+     exec socat TCP-LISTEN:$PORT,reuseaddr,fork,bind=127.0.0.1 SYSTEM:"bash $(realpath "$0") --handle"
    fi
 
    # Everything below runs once per request, with the socket on stdin and stdout.
@@ -42,9 +42,9 @@ Handles the IMDSv2 token endpoint, credentials and region in one server. Reads `
    PATH_REQ=$(echo "$line" | awk '{print $2}')
 
    # Read headers until the blank line that ends the HTTP header block
+   shopt -s nocasematch  # header names are case-insensitive
    while IFS= read -r h && [ "$h" != $'\r' ]; do
-     # ${h,,} lowercases the header name for case-insensitive matching
-     [[ "${h,,}" == x-container-labels:* ]] && LABELS="${h#*: }"
+     [[ "$h" == x-container-labels:* ]] && LABELS="${h#*: }"
    done
 
    STATUS="200 OK"
@@ -62,11 +62,11 @@ Handles the IMDSv2 token endpoint, credentials and region in one server. Reads `
      BODY="$ROLE"
    elif [[ "$PATH_REQ" == */iam/security-credentials/"$ROLE" ]]; then
      PROFILE=$(echo "$LABELS" | jq -r '.AWS_PROFILE // empty')
-     PROFILE=${PROFILE:-default}
-     CREDS=$(AWS_PROFILE=$PROFILE aws sts get-session-token --query Credentials --output json)
+     # Works for SSO, role and static-key profiles. Static keys have no expiry, so use a fixed one.
+     CREDS=$(aws configure export-credentials ${PROFILE:+--profile "$PROFILE"} --format process)
      BODY=$(echo "$CREDS" | jq -c '{Code:"Success",Type:"AWS-HMAC",
        AccessKeyId:.AccessKeyId,SecretAccessKey:.SecretAccessKey,
-       Token:.SessionToken,Expiration:.Expiration}')
+       Token:.SessionToken,Expiration:(.Expiration // "2099-01-01T00:00:00Z")}')
      CTYPE="application/json"
    else
      STATUS="404 Not Found"
@@ -102,11 +102,12 @@ Handles the IMDSv2 token endpoint, credentials and region in one server. Reads `
            # The client reads the role name here, then asks for that role's credentials
            $body = $role
        } elseif ($path -like "*/iam/security-credentials/$role") {
-           $profile = if ($labels["AWS_PROFILE"]) { $labels["AWS_PROFILE"] } else { "default" }
-           $creds = aws sts get-session-token --profile $profile --query Credentials --output json | ConvertFrom-Json
+           $profileArgs = if ($labels["AWS_PROFILE"]) { @("--profile", $labels["AWS_PROFILE"]) } else { @() }
+           # Works for SSO, role and static-key profiles. Static keys have no expiry, so use a fixed one.
+           $creds = aws configure export-credentials @profileArgs --format process | ConvertFrom-Json
            $body  = @{ Code="Success"; Type="AWS-HMAC"; AccessKeyId=$creds.AccessKeyId
                        SecretAccessKey=$creds.SecretAccessKey; Token=$creds.SessionToken
-                       Expiration=$creds.Expiration } | ConvertTo-Json -Compress
+                       Expiration=($creds.Expiration ?? "2099-01-01T00:00:00Z") } | ConvertTo-Json -Compress
            $ctx.Response.ContentType = "application/json"
        } else {
            $ctx.Response.StatusCode = 404
@@ -144,7 +145,7 @@ Returns an access token for the resource requested by the container. Reads the `
    # socat keeps listening and forks one handler per connection. A one-shot nc loop
    # is unreachable while it rebinds, which breaks SDKs that make several calls in a row.
    if [ "$1" != "--handle" ]; then
-     exec socat TCP-LISTEN:$PORT,reuseaddr,fork SYSTEM:"bash $(realpath "$0") --handle"
+     exec socat TCP-LISTEN:$PORT,reuseaddr,fork,bind=127.0.0.1 SYSTEM:"bash $(realpath "$0") --handle"
    fi
 
    # Everything below runs once per request, with the socket on stdin and stdout.
@@ -154,9 +155,9 @@ Returns an access token for the resource requested by the container. Reads the `
    RESOURCE=${QUERY:-https://management.azure.com/}
 
    # Read headers until the blank line that ends the HTTP header block
+   shopt -s nocasematch  # header names are case-insensitive
    while IFS= read -r h && [ "$h" != $'\r' ]; do
-     # ${h,,} lowercases the header name for case-insensitive matching
-     [[ "${h,,}" == x-container-labels:* ]] && LABELS="${h#*: }"
+     [[ "$h" == x-container-labels:* ]] && LABELS="${h#*: }"
    done
 
    CLIENT_ID=$(echo "$LABELS" | jq -r '.AZURE_CLIENT_ID // empty')
@@ -224,7 +225,7 @@ Google SDKs written in Python, including `gcloud`, also need a host entry on the
    # is unreachable while it rebinds, which breaks SDKs that make several calls in a
    # row, and Google clients make several.
    if [ "$1" != "--handle" ]; then
-     exec socat TCP-LISTEN:$PORT,reuseaddr,fork SYSTEM:"bash $(realpath "$0") --handle"
+     exec socat TCP-LISTEN:$PORT,reuseaddr,fork,bind=127.0.0.1 SYSTEM:"bash $(realpath "$0") --handle"
    fi
 
    # Everything below runs once per request, with the socket on stdin and stdout.
@@ -233,9 +234,9 @@ Google SDKs written in Python, including `gcloud`, also need a host entry on the
    PATH_REQ=$(echo "$line" | awk '{print $2}')
 
    # Read headers until the blank line that ends the HTTP header block
+   shopt -s nocasematch  # header names are case-insensitive
    while IFS= read -r h && [ "$h" != $'\r' ]; do
-     # ${h,,} lowercases the header name for case-insensitive matching
-     [[ "${h,,}" == x-container-labels:* ]] && LABELS="${h#*: }"
+     [[ "$h" == x-container-labels:* ]] && LABELS="${h#*: }"
    done
 
    SA=$(echo "$LABELS" | jq -r '.GCP_SERVICE_ACCOUNT // empty')
@@ -352,7 +353,7 @@ Returns RAM role credentials. Reports the role name from the `ALIBABA_ROLE` labe
    # socat keeps listening and forks one handler per connection. A one-shot nc loop
    # is unreachable while it rebinds, which breaks SDKs that make several calls in a row.
    if [ "$1" != "--handle" ]; then
-     exec socat TCP-LISTEN:$PORT,reuseaddr,fork SYSTEM:"bash $(realpath "$0") --handle"
+     exec socat TCP-LISTEN:$PORT,reuseaddr,fork,bind=127.0.0.1 SYSTEM:"bash $(realpath "$0") --handle"
    fi
 
    # Everything below runs once per request, with the socket on stdin and stdout.
@@ -362,9 +363,9 @@ Returns RAM role credentials. Reports the role name from the `ALIBABA_ROLE` labe
    PATH_REQ=$(echo "$line" | awk '{print $2}')
 
    # Read headers until the blank line that ends the HTTP header block
+   shopt -s nocasematch  # header names are case-insensitive
    while IFS= read -r h && [ "$h" != $'\r' ]; do
-     # ${h,,} lowercases the header name for case-insensitive matching
-     [[ "${h,,}" == x-container-labels:* ]] && LABELS="${h#*: }"
+     [[ "$h" == x-container-labels:* ]] && LABELS="${h#*: }"
    done
 
    ROLE=$(echo "$LABELS" | jq -r '.ALIBABA_ROLE // empty')
@@ -460,7 +461,7 @@ Returns CAM role credentials. Reads the `TENCENT_ROLE` label to select which CAM
    # socat keeps listening and forks one handler per connection. A one-shot nc loop
    # is unreachable while it rebinds, which breaks SDKs that make several calls in a row.
    if [ "$1" != "--handle" ]; then
-     exec socat TCP-LISTEN:$PORT,reuseaddr,fork SYSTEM:"bash $(realpath "$0") --handle"
+     exec socat TCP-LISTEN:$PORT,reuseaddr,fork,bind=127.0.0.1 SYSTEM:"bash $(realpath "$0") --handle"
    fi
 
    # Everything below runs once per request, with the socket on stdin and stdout.
@@ -469,9 +470,9 @@ Returns CAM role credentials. Reads the `TENCENT_ROLE` label to select which CAM
    PATH_REQ=$(echo "$line" | awk '{print $2}')
 
    # Read headers until the blank line that ends the HTTP header block
+   shopt -s nocasematch  # header names are case-insensitive
    while IFS= read -r h && [ "$h" != $'\r' ]; do
-     # ${h,,} lowercases the header name for case-insensitive matching
-     [[ "${h,,}" == x-container-labels:* ]] && LABELS="${h#*: }"
+     [[ "$h" == x-container-labels:* ]] && LABELS="${h#*: }"
    done
 
    ROLE=$(echo "$LABELS" | jq -r '.TENCENT_ROLE // empty')
@@ -569,7 +570,7 @@ One server handles both AWS and Azure. It routes by the `CLOUD_PROVIDER` contain
    # socat keeps listening and forks one handler per connection. A one-shot nc loop
    # is unreachable while it rebinds, which breaks SDKs that make several calls in a row.
    if [ "$1" != "--handle" ]; then
-     exec socat TCP-LISTEN:$PORT,reuseaddr,fork SYSTEM:"bash $(realpath "$0") --handle"
+     exec socat TCP-LISTEN:$PORT,reuseaddr,fork,bind=127.0.0.1 SYSTEM:"bash $(realpath "$0") --handle"
    fi
 
    # Everything below runs once per request, with the socket on stdin and stdout.
@@ -579,9 +580,9 @@ One server handles both AWS and Azure. It routes by the `CLOUD_PROVIDER` contain
    PATH_REQ=$(echo "$line" | awk '{print $2}')
 
    # Read headers until the blank line that ends the HTTP header block
+   shopt -s nocasematch  # header names are case-insensitive
    while IFS= read -r h && [ "$h" != $'\r' ]; do
-     # ${h,,} lowercases the header name for case-insensitive matching
-     [[ "${h,,}" == x-container-labels:* ]] && LABELS="${h#*: }"
+     [[ "$h" == x-container-labels:* ]] && LABELS="${h#*: }"
    done
 
    # jq emits nothing when the labels header is absent, so // does not default here
@@ -605,11 +606,11 @@ One server handles both AWS and Azure. It routes by the `CLOUD_PROVIDER` contain
      CTYPE="text/plain"
    elif [[ "$PATH_REQ" == */iam/security-credentials/"$ROLE" && "$PROVIDER" == "aws" ]]; then
      PROFILE=$(echo "$LABELS" | jq -r '.AWS_PROFILE // empty')
-     PROFILE=${PROFILE:-default}
-     CREDS=$(AWS_PROFILE=$PROFILE aws sts get-session-token --query Credentials --output json)
+     # Works for SSO, role and static-key profiles. Static keys have no expiry, so use a fixed one.
+     CREDS=$(aws configure export-credentials ${PROFILE:+--profile "$PROFILE"} --format process)
      BODY=$(echo "$CREDS" | jq -c '{Code:"Success",Type:"AWS-HMAC",
        AccessKeyId:.AccessKeyId,SecretAccessKey:.SecretAccessKey,
-       Token:.SessionToken,Expiration:.Expiration}')
+       Token:.SessionToken,Expiration:(.Expiration // "2099-01-01T00:00:00Z")}')
    elif [[ "$PATH_REQ" == *metadata/identity/oauth2/token* && "$PROVIDER" == "azure" ]]; then
      QUERY=$(echo "$PATH_REQ" | grep -o 'resource=[^&]*' | cut -d= -f2-)
      RESOURCE=${QUERY:-https://management.azure.com/}
@@ -654,11 +655,12 @@ One server handles both AWS and Azure. It routes by the `CLOUD_PROVIDER` contain
            $body = $role
            $ctx.Response.ContentType = "text/plain"
        } elseif ($path -like "*/iam/security-credentials/$role" -and $provider -eq "aws") {
-           $profile = if ($labels["AWS_PROFILE"]) { $labels["AWS_PROFILE"] } else { "default" }
-           $creds = aws sts get-session-token --profile $profile --query Credentials --output json | ConvertFrom-Json
+           $profileArgs = if ($labels["AWS_PROFILE"]) { @("--profile", $labels["AWS_PROFILE"]) } else { @() }
+           # Works for SSO, role and static-key profiles. Static keys have no expiry, so use a fixed one.
+           $creds = aws configure export-credentials @profileArgs --format process | ConvertFrom-Json
            $body  = @{ Code="Success"; Type="AWS-HMAC"; AccessKeyId=$creds.AccessKeyId
                        SecretAccessKey=$creds.SecretAccessKey; Token=$creds.SessionToken
-                       Expiration=$creds.Expiration } | ConvertTo-Json -Compress
+                       Expiration=($creds.Expiration ?? "2099-01-01T00:00:00Z") } | ConvertTo-Json -Compress
            $ctx.Response.ContentType = "application/json"
        } elseif ($ctx.Request.RawUrl -match "metadata/identity/oauth2/token" -and $provider -eq "azure") {
            $resource = if ($ctx.Request.QueryString["resource"]) { $ctx.Request.QueryString["resource"] }

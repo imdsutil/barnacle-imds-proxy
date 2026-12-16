@@ -44,6 +44,8 @@ Rules:
 
 **Coverage**: Aim for >80% on new code.
 
+**Recipes**: The IMDS servers in `docs/recipes.md` are for developers, who copy them and run them on their own machine. Keep each one as short as possible while it still works with the real SDK. Don't add error handling, caching or production hardening. If a recipe fails, the cloud CLI prints its error in the terminal that runs the recipe.
+
 ## License
 
 By contributing, you agree your contributions will be licensed under Apache 2.0.
