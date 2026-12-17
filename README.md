@@ -41,7 +41,7 @@ Barnacle is not in the Docker Desktop Extensions Marketplace. Install it from a 
 
 <!-- x-release-please-start-version -->
 ```bash
-docker extension install imdsutil/barnacle-imds-proxy:1.0.0
+docker extension install imdsutil/barnacle-imds-proxy:1.0.1
 ```
 <!-- x-release-please-end -->
 
