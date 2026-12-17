@@ -1,0 +1,64 @@
+name: Recipes
+
+# Verifying the recipes means installing five cloud SDKs, a Go module and a
+# PowerShell image, so the expensive work runs only when a recipe or the
+# harness changes.
+#
+# The job itself runs on every pull request even so, and decides internally
+# whether there is anything to do. Filtering at the workflow level would have
+# been simpler, but a workflow that does not run reports no status, and a
+# required check that never reports blocks a pull request forever. Running
+# always and skipping the work keeps this safe to mark as required.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recipes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Needed to diff against the base branch below.
+          fetch-depth: 0
+
+      - name: Decide whether the recipes need verifying
+        id: changed
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "push build, verifying"
+            exit 0
+          fi
+          base="${{ github.event.pull_request.base.sha }}"
+          if git diff --name-only "$base"...HEAD | grep -qE '^(docs/recipes\.md|scripts/test-recipes/|\.github/workflows/recipes\.yml)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "recipes or harness changed, verifying"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "no recipe or harness changes, nothing to verify"
+          fi
+
+      - name: Set up Go
+        if: steps.changed.outputs.run == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: scripts/test-recipes/clients/gogcp/go.mod
+          cache-dependency-path: scripts/test-recipes/clients/gogcp/go.sum
+
+      - name: Install recipe dependencies
+        if: steps.changed.outputs.run == 'true'
+        run: sudo apt-get update && sudo apt-get install -y socat jq python3-venv
+
+      - name: Verify recipes against their SDKs
+        if: steps.changed.outputs.run == 'true'
+        run: make test-recipes
