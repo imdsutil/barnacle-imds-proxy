@@ -441,10 +441,9 @@ def check_networked(name: str, variant: str, labels: str, client: str,
     docker("network", "rm", net, check=False)
     docker("network", "create", *(["--subnet", subnet] if subnet else []), net)
 
-    role = "bash-recipe" if variant == "bash" else "pwsh-recipe"
-    args = (f"/blocks/{name}.sh", "80") if variant == "bash" else (f"/blocks/{name}.ps1",)
+    role, block = ("bash-recipe", f"{name}.sh") if variant == "bash" else ("pwsh-recipe", f"{name}.ps1")
     recipe_ip = server_ip.rsplit(".", 1)[0] + ".10" if server_ip else ""
-    start_container(recipe_name, role, *args, net=net, ip=recipe_ip)
+    start_container(recipe_name, role, f"/blocks/{block}", net=net, ip=recipe_ip)
     recipe_ip = recipe_ip or container_ip(recipe_name, net)
 
     # The shim sits on the address the SDK insists on talking to.

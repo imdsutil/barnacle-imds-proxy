@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Stands in for `aws sts get-session-token --query Credentials --output json`.
+# Stands in for `aws configure export-credentials --format process`.
 # Echoes back the profile it was given, from AWS_PROFILE or --profile, so a
 # test can prove it reached the CLI rather than being silently dropped.
 profile="${AWS_PROFILE:-}"

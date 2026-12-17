@@ -19,14 +19,10 @@ set -euo pipefail
 role="$1"; shift
 
 case "$role" in
-  bash-recipe)
-    # $1 is the mounted recipe, $2 the port it should listen on.
-    exec bash "$1" "$2"
-    ;;
-  pwsh-recipe)
-    # HttpListener binds loopback inside the container, so bridge 0.0.0.0 to
-    # it or nothing outside the container can reach it.
-    pwsh -NoProfile -File "$1" &
+  bash-recipe|pwsh-recipe)
+    # Recipes bind loopback, as they do on a developer's machine, so bridge
+    # 0.0.0.0 to them or nothing outside the container can reach them.
+    if [ "$role" = bash-recipe ]; then bash "$1" 8080 & else pwsh -NoProfile -File "$1" & fi
     for _ in $(seq 1 30); do
       (echo > /dev/tcp/127.0.0.1/8080) 2>/dev/null && break
       sleep 1
