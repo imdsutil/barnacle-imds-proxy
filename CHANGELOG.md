@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.1](https://github.com/imdsutil/barnacle-imds-proxy/compare/v1.0.0...v1.0.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **deps:** bump semver to patch GHSA-rfgr-cjwv-66j6 ([#119](https://github.com/imdsutil/barnacle-imds-proxy/issues/119)) ([17717e9](https://github.com/imdsutil/barnacle-imds-proxy/commit/17717e9dcb1db7a3f45ffcaa5df96528d7663125))
+* make the recipes work with SSO profiles, bash 3.2 and only localhost ([#118](https://github.com/imdsutil/barnacle-imds-proxy/issues/118)) ([2df7f7c](https://github.com/imdsutil/barnacle-imds-proxy/commit/2df7f7ca31a7cd3de4c4256d16d7d44c0139b4c9))
+* make the recipes work with SSO profiles, bash 3.2 and only localhost ([#118](https://github.com/imdsutil/barnacle-imds-proxy/issues/118)) ([2df7f7c](https://github.com/imdsutil/barnacle-imds-proxy/commit/2df7f7ca31a7cd3de4c4256d16d7d44c0139b4c9))
+* skip images that already exist when publishing ([#109](https://github.com/imdsutil/barnacle-imds-proxy/issues/109)) ([760716b](https://github.com/imdsutil/barnacle-imds-proxy/commit/760716bea398927b70bb90676511790c2e518967))
+
 ## [1.0.0](https://github.com/imdsutil/barnacle-imds-proxy/compare/v0.8.1...v1.0.0) (2026-12-14)
 
 
