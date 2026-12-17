@@ -180,7 +180,7 @@ def stop_all() -> None:
     # started here is socat itself and killing its group reaches every handler
     # it forked. A `pkill -f TCP-LISTEN:191` also matched ports 191, 1910-1919
     # and 19100-19199 belonging to anything else on the machine. Leftovers from
-    # an earlier run are refused by the preflight in main instead.
+    # an earlier run can't collide, because each run gets its own free ports.
     for proc in procs:
         try:
             proc.wait(timeout=5)
